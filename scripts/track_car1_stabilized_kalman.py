@@ -9,7 +9,7 @@ from typing import Literal
 
 import cv2
 
-from nanotracker import NanoTrackORT, StabilizedKalmanTracker
+from nanotracker import CameraStabilizer, NanoTrackORT, StabilizedKalmanTracker
 
 try:
     from scripts.track_car1 import draw_result, first_annotation
@@ -22,6 +22,7 @@ def play(
     bbox: tuple[float, float, float, float],
     template_mode: str,
     stabilization_failure: Literal["skip", "diagnostic", "use"] = "use",
+    stabilization_features: Literal["fresh", "reuse"] = "fresh",
 ) -> None:
     """Track from a first-frame xywh box at the video's reported frame rate."""
     capture = cv2.VideoCapture(str(video_path))
@@ -35,6 +36,7 @@ def play(
         if not math.isfinite(fps) or fps <= 0:
             raise RuntimeError(f"Could not determine the frame rate: {video_path}")
 
+        stabilizer = CameraStabilizer(reuse_features=stabilization_features == "reuse")
         tracker = StabilizedKalmanTracker(
             NanoTrackORT(
                 appearance_scoring=True,
@@ -42,6 +44,7 @@ def play(
             ),
             template_threshold=0.5,
             stabilization_failure=stabilization_failure,
+            stabilizer=stabilizer,
         )
         tracker.init(frame, bbox)
         window_name = f"Stabilized NanoTrack Kalman — {video_path.name}"
@@ -59,6 +62,8 @@ def play(
                 )
                 mode = "estimated" if tracker.used_estimation else "corrected"
                 stabilization = "ok" if tracker.stabilization_succeeded else "reused"
+                features = "cached" if stabilizer.used_cached_features else "fresh"
+                mode += f" | GMC {tracker.stabilization_ms:.2f} ms ({features})"
                 candidate = tracker.diagnostic_result
                 if candidate is not None:
                     mode += " | blue: diagnostic candidate"
@@ -112,6 +117,12 @@ def main() -> None:
         default="use",
         help="How to handle frames that reuse the previous camera transform",
     )
+    parser.add_argument(
+        "--stabilization-features",
+        choices=("fresh", "reuse"),
+        default="fresh",
+        help="Detect fresh corners every frame or reuse accepted optical-flow points",
+    )
     args = parser.parse_args()
     try:
         bbox = (
@@ -124,7 +135,10 @@ def main() -> None:
     except (OSError, ValueError) as error:
         parser.error(str(error))
     try:
-        play(args.video, bbox, args.template_mode, args.stabilization_failure)
+        play(
+            args.video, bbox, args.template_mode, args.stabilization_failure,
+            args.stabilization_features,
+        )
     except (ValueError, RuntimeError) as error:
         parser.error(str(error))
 

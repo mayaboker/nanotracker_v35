@@ -37,6 +37,7 @@ class StabilizedKalmanTracker:
         self._tracker = tracker
         self.stabilization_failure = stabilization_failure
         self.stabilization_succeeded = False
+        self.stabilization_ms = 0.0
         self.diagnostic_result: scoring.TrackingResult | None = None
         self.template_threshold = float(template_threshold)
         self._stabilizer = stabilizer or stabilization.CameraStabilizer()
@@ -101,9 +102,11 @@ class StabilizedKalmanTracker:
             raise ValueError("dt must be finite and >= 0")
         self._last_update_time = now
 
+        stabilization_started = perf_counter()
         self._homography, self.stabilization_succeeded = (
             self._stabilizer.update_transform(frame)
         )
+        self.stabilization_ms = (perf_counter() - stabilization_started) * 1000
         self.diagnostic_result = None
         prediction = motion.predict()
         if not self.stabilization_succeeded and self.stabilization_failure != "use":

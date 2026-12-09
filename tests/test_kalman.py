@@ -2,7 +2,9 @@
 
 import importlib.util
 from pathlib import Path
+from unittest import mock
 
+import cv2
 import numpy as np
 import pytest
 
@@ -144,3 +146,33 @@ def test_freezing_size_keeps_center_motion_and_stops_area_growth() -> None:
         (predicted[0] + predicted[2] / 2, predicted[1] + predicted[3] / 2),
     )
     np.testing.assert_allclose(kalman.predict()[2:], confirmed[2:])
+
+
+def test_stabilizer_reuses_inliers_and_refreshes_after_failure() -> None:
+    """Reuse avoids corner detection until feature tracking fails."""
+    rng = np.random.default_rng(0)
+    frame = rng.integers(0, 256, (360, 640, 3), dtype=np.uint8)
+    stabilizer = CameraStabilizer(reuse_features=True)
+    stabilizer.update_transform(frame)
+
+    with mock.patch.object(
+        cv2, "goodFeaturesToTrack", wraps=cv2.goodFeaturesToTrack
+    ) as detect:
+        _, estimated = stabilizer.update_transform(frame)
+        assert estimated
+        assert not stabilizer.used_cached_features
+        _, estimated = stabilizer.update_transform(frame)
+        assert estimated
+        assert stabilizer.used_cached_features
+        assert detect.call_count == 1
+
+        with mock.patch.object(
+            cv2, "calcOpticalFlowPyrLK", return_value=(None, None, None)
+        ):
+            _, estimated = stabilizer.update_transform(frame)
+        assert not estimated
+
+        _, estimated = stabilizer.update_transform(frame)
+        assert estimated
+        assert not stabilizer.used_cached_features
+        assert detect.call_count == 2

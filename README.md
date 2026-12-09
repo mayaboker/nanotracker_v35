@@ -55,3 +55,8 @@ or pass `--stabilization-failure` on the command line. `use` is the default and
 allows normal tracking and correction with the last camera transform. `skip`
 displays only the Kalman prediction. `diagnostic` also draws the NanoTrack
 candidate in blue and reports its scores without committing tracker state.
+
+To compare camera-motion feature selection, choose `fresh` or `reuse` in the
+task, or pass `--stabilization-features reuse` on the command line. The
+overlay shows per-frame stabilization time and whether it used fresh or
+cached points.

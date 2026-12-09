@@ -136,7 +136,9 @@
         "--template-mode",
         "${input:car1TemplateMode}",
         "--stabilization-failure",
-        "${input:stabilizationFailure}"
+        "${input:stabilizationFailure}",
+        "--stabilization-features",
+        "${input:stabilizationFeatures}"
       ],
       "options": {
         "cwd": "${workspaceFolder}",
@@ -148,6 +150,13 @@
     }
   ],
   "inputs": [
+    {
+      "id": "stabilizationFeatures",
+      "type": "pickString",
+      "description": "How to select camera-motion features",
+      "options": ["fresh", "reuse"],
+      "default": "fresh"
+    },
     {
       "id": "stabilizationFailure",
       "type": "pickString",

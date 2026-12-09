@@ -21,6 +21,7 @@ class CameraStabilizer:
         min_distance: float = 7.0,
         ransac_threshold: float = 3.0,
         min_inliers: int = 8,
+        reuse_features: bool = False,
     ) -> None:
         """Configure feature tracking and RANSAC homography estimation."""
         if max_corners < 4:
@@ -36,6 +37,10 @@ class CameraStabilizer:
         self._min_distance = min_distance * self._ESTIMATION_SCALE
         self._ransac_threshold = ransac_threshold * self._ESTIMATION_SCALE
         self._min_inliers = min_inliers
+        self._reuse_features = reuse_features
+        self._refresh_below = min(100, max_corners)
+        self._tracked_points: np.ndarray | None = None
+        self.used_cached_features = False
         self._previous_gray: np.ndarray | None = None
         self._current_to_reference = np.eye(3, dtype=np.float64)
         self._frame_shape: tuple[int, ...] | None = None
@@ -121,12 +126,18 @@ class CameraStabilizer:
     def _estimate_previous_to_current(
         self, current_gray: np.ndarray
     ) -> np.ndarray | None:
-        points = cv2.goodFeaturesToTrack(
-            self._previous_gray,
-            maxCorners=self._max_corners,
-            qualityLevel=self._quality_level,
-            minDistance=self._min_distance,
+        points = self._tracked_points
+        self._tracked_points = None
+        self.used_cached_features = (
+            points is not None and len(points) >= self._refresh_below
         )
+        if not self.used_cached_features:
+            points = cv2.goodFeaturesToTrack(
+                self._previous_gray,
+                maxCorners=self._max_corners,
+                qualityLevel=self._quality_level,
+                minDistance=self._min_distance,
+            )
         if points is None or len(points) < 4:
             return None
         tracked, status, _ = cv2.calcOpticalFlowPyrLK(
@@ -162,6 +173,9 @@ class CameraStabilizer:
         homography = np.eye(3, dtype=np.float64)
         homography[:2, :2] = rigid
         homography[:2, 2] = affine[:, 2]
+        if self._reuse_features:
+            accepted = inliers.ravel().astype(bool)
+            self._tracked_points = current_points[accepted].reshape(-1, 1, 2)
         return homography
 
     @staticmethod
