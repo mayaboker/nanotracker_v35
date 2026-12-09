@@ -1,0 +1,165 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Render car1 annotations",
+      "type": "process",
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "scripts/render_car1_annotations.py",
+        "--video",
+        "data/car1_${input:car1Hz}hz.mp4",
+        "--annotations",
+        "data/car1_${input:car1Hz}hz_annotations.csv",
+        "--show"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Play car1 tracking",
+      "type": "process",
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "scripts/track_car1.py",
+        "--rate",
+        "${input:car1TrackingRate}",
+        "--template-mode",
+        "${input:car1TemplateMode}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Play car1 Kalman",
+      "type": "process",
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "scripts/kalman_car1.py",
+        "--rate",
+        "${input:car1KalmanRate}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "OPENBLAS_NUM_THREADS": "1"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Play stabilized car1 Kalman",
+      "type": "process",
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "scripts/stabilized_kalman_car1.py",
+        "--rate",
+        "${input:car1KalmanRate}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "OPENBLAS_NUM_THREADS": "1"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Play stabilized car9 Kalman (10 Hz)",
+      "type": "process",
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "scripts/stabilized_kalman_car1.py",
+        "--sequence",
+        "car9",
+        "--rate",
+        "10"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "OPENBLAS_NUM_THREADS": "1"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Play stabilized NanoTrack Kalman",
+      "type": "process",
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "scripts/track_car1_stabilized_kalman.py",
+        "--rate",
+        "${input:car1KalmanRate}",
+        "--template-mode",
+        "${input:car1TemplateMode}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "OPENBLAS_NUM_THREADS": "1"
+        }
+      },
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "car1Hz",
+      "type": "pickString",
+      "description": "Choose the car1 video rate",
+      "options": [
+        "10",
+        "30"
+      ],
+      "default": "30"
+    },
+    {
+      "id": "car1KalmanRate",
+      "type": "pickString",
+      "description": "Choose the car1 Kalman playback rate",
+      "options": [
+        "10",
+        "30"
+      ],
+      "default": "30"
+    },
+    {
+      "id": "car1TrackingRate",
+      "type": "pickString",
+      "description": "Choose the car1 playback rate",
+      "options": [
+        "10",
+        "30"
+      ],
+      "default": "30"
+    },
+    {
+      "id": "car1TemplateMode",
+      "type": "pickString",
+      "description": "Choose the template update mode",
+      "options": [
+        "fixed",
+        "adaptive"
+      ],
+      "default": "adaptive"
+    }
+  ]
+}

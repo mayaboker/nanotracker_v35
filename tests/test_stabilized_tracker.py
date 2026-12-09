@@ -1,0 +1,143 @@
+"""Tests for the stabilized NanoTrack and Kalman composition."""
+
+import numpy as np
+
+from nanotracker import StabilizedKalmanTracker, TrackingResult, TrackingScore
+
+
+class _FakeTracker:
+    def __init__(self, template_similarity: float, success: bool = True) -> None:
+        self._template_similarity = template_similarity
+        self._success = success
+        self.search_bboxes = []
+        self.candidate_bbox = (20.0, 20.0, 10.0, 10.0)
+
+    def init(self, _frame, bbox) -> None:
+        self.initial_bbox = bbox
+
+    def _set_bbox(self, bbox) -> None:
+        self.search_bboxes.append(bbox)
+
+    def update(self, _frame, *, dt) -> TrackingResult:
+        del dt
+        score = TrackingScore(
+            classifier_confidence=0.9,
+            reference_similarity=0.8,
+            template_similarity=self._template_similarity,
+            combined_score=0.85,
+            accepted=True,
+            template_updated=False,
+        )
+        return TrackingResult(
+            success=self._success,
+            bbox=self.candidate_bbox,
+            score=score,
+        )
+
+
+def test_low_template_score_switches_to_kalman_output() -> None:
+    """The first low score displays the advancing Kalman estimate."""
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    base = _FakeTracker(template_similarity=0.49)
+    tracker = StabilizedKalmanTracker(base)
+    tracker.init(frame, (10.0, 10.0, 10.0, 10.0))
+
+    result = tracker.update(frame, dt=1.0)
+
+    assert result.bbox == (10.0, 10.0, 10.0, 10.0)
+    assert tracker.used_estimation is True
+    assert tracker.low_template_frames == 1
+    assert not base.search_bboxes
+
+
+def test_good_template_score_corrects_and_sets_next_capture_area() -> None:
+    """A raw template cosine at 0.5 corrects the Kalman state."""
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    base = _FakeTracker(template_similarity=0.5)
+    tracker = StabilizedKalmanTracker(base)
+    tracker.init(frame, (10.0, 10.0, 10.0, 10.0))
+
+    result = tracker.update(frame, dt=1.0)
+
+    assert result.bbox[0] > 10.0
+    assert tracker.used_estimation is False
+    assert not base.search_bboxes
+
+
+def test_failed_result_uses_prediction_for_next_capture_area() -> None:
+    """A failed NanoTrack result switches the next search to prediction."""
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    base = _FakeTracker(template_similarity=0.9, success=False)
+    tracker = StabilizedKalmanTracker(base)
+    tracker.init(frame, (10.0, 10.0, 10.0, 10.0))
+
+    result = tracker.update(frame, dt=1.0)
+
+    assert result.bbox == (10.0, 10.0, 10.0, 10.0)
+    tracker.update(frame, dt=1.0)
+    assert base.search_bboxes[-1] == result.bbox
+
+
+class _RotatingStabilizer:
+    def update_transform(self, _frame):
+        angle = np.pi / 4
+        cosine, sine = np.cos(angle), np.sin(angle)
+        return np.array([[cosine, -sine, 0], [sine, cosine, 0], [0, 0, 1]]), True
+
+
+def test_stabilization_preserves_box_dimensions() -> None:
+    """A camera rotation changes the tracked center coordinates only."""
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    base = _FakeTracker(template_similarity=0.9)
+    base.candidate_bbox = (10.0, 10.0, 12.0, 24.0)
+    tracker = StabilizedKalmanTracker(base, stabilizer=_RotatingStabilizer())
+    tracker.init(frame, base.candidate_bbox)
+
+    result = tracker.update(frame, dt=1.0)
+    np.testing.assert_allclose(result.bbox, base.candidate_bbox)
+
+
+def test_reacquisition_rejects_oversized_box_then_resets_size() -> None:
+    """Appearance confidence alone cannot restore an oversized box."""
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    base = _FakeTracker(template_similarity=0.4)
+    tracker = StabilizedKalmanTracker(base)
+    tracker.init(frame, (10.0, 10.0, 10.0, 10.0))
+    tracker.update(frame, dt=1.0)
+
+    base._template_similarity = 0.9
+    base.candidate_bbox = (20.0, 20.0, 30.0, 10.0)
+    rejected = tracker.update(frame, dt=1.0)
+
+    assert tracker.used_estimation
+    np.testing.assert_allclose(rejected.bbox[2:], (10.0, 10.0))
+
+    base.candidate_bbox = (20.0, 20.0, 15.0, 12.0)
+    reacquired = tracker.update(frame, dt=1.0)
+
+    assert not tracker.used_estimation
+    np.testing.assert_allclose(reacquired.bbox[2:], (15.0, 12.0))
+
+    base._template_similarity = 0.4
+    unobserved = tracker.update(frame, dt=1.0)
+
+    np.testing.assert_allclose(unobserved.bbox[2:], (15.0, 12.0))
+
+
+def test_filtered_size_guides_search_after_extended_loss() -> None:
+    """Use the filtered dimensions around the latest NanoTrack center."""
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    base = _FakeTracker(template_similarity=0.4)
+    tracker = StabilizedKalmanTracker(base)
+    tracker.init(frame, (10.0, 10.0, 10.0, 10.0))
+    for _ in range(15):
+        tracker.update(frame, dt=1.0)
+
+    base._template_similarity = 0.9
+    tracker.update(frame, dt=1.0)
+    base.candidate_bbox = (30.0, 30.0, 20.0, 20.0)
+    corrected = tracker.update(frame, dt=1.0)
+
+    x, y, width, height = base.search_bboxes[-1]
+    np.testing.assert_allclose((width, height), corrected.bbox[2:])
+    np.testing.assert_allclose((x + width / 2, y + height / 2), (40, 40))

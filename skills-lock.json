@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "python-google-style-guide": {
+      "commit": "97d48c022f61ff97d5af71178e8b1b56aa2a6539",
+      "computedHash": "072de79e99cc7ffec19409993f27117f626c1059ba5898e009f2db7757967099",
+      "skillPath": ".agents/skills/python-google-style-guide/SKILL.md",
+      "source": "deangrant/agents",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
