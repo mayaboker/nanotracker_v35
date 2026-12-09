@@ -1,6 +1,9 @@
 """Tests for the stabilized NanoTrack and Kalman composition."""
 
+from unittest import mock
+
 import numpy as np
+import pytest
 
 from nanotracker import StabilizedKalmanTracker, TrackingResult, TrackingScore
 
@@ -17,6 +20,9 @@ class _FakeTracker:
 
     def _set_bbox(self, bbox) -> None:
         self.search_bboxes.append(bbox)
+
+    def diagnose(self, frame, *, dt) -> TrackingResult:
+        return self.update(frame, dt=dt)
 
     def update(self, _frame, *, dt) -> TrackingResult:
         del dt
@@ -141,3 +147,50 @@ def test_filtered_size_guides_search_after_extended_loss() -> None:
     x, y, width, height = base.search_bboxes[-1]
     np.testing.assert_allclose((width, height), corrected.bbox[2:])
     np.testing.assert_allclose((x + width / 2, y + height / 2), (40, 40))
+
+
+@pytest.mark.parametrize("policy", ["skip", "diagnostic", "use"])
+def test_stabilization_failure_policy(policy) -> None:
+    """Only use commits a candidate when the camera transform is reused."""
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    base = _FakeTracker(template_similarity=0.9)
+    stabilizer = mock.Mock()
+    stabilizer.update_transform.side_effect = [
+        (np.eye(3), False),
+        (np.eye(3), False),
+        (np.eye(3), False),
+        (np.eye(3), True),
+    ]
+    tracker = StabilizedKalmanTracker(
+        base, stabilizer=stabilizer, stabilization_failure=policy
+    )
+    seed = (10.0, 10.0, 10.0, 10.0)
+    tracker.init(frame, seed)
+    motion = tracker._kalman
+    candidate = base.diagnose(frame, dt=1)
+    with (
+        mock.patch.object(base, "update", wraps=base.update) as update,
+        mock.patch.object(base, "diagnose", return_value=candidate) as diagnostic,
+        mock.patch.object(motion, "predict", wraps=motion.predict) as predict,
+        mock.patch.object(motion, "correct", wraps=motion.correct) as correct,
+    ):
+        result = tracker.update(frame, dt=1)
+        assert predict.call_count == 1
+        assert correct.call_count == (policy == "use")
+        assert update.call_count == (policy == "use")
+        assert diagnostic.call_count == (policy == "diagnostic")
+
+    tracker.update(frame, dt=1)
+    assert (tracker.diagnostic_result is not None) == (policy == "diagnostic")
+    assert tracker.used_estimation == (policy != "use")
+    if policy != "use":
+        assert result.bbox == seed
+        assert not base.search_bboxes
+        base._template_similarity = 0.4
+
+    tracker.update(frame, dt=1)
+    assert tracker.stabilization_succeeded
+    assert tracker.diagnostic_result is None
+    assert tracker.used_estimation == (policy != "use")
+    if policy != "use":
+        assert base.search_bboxes[-1] == seed

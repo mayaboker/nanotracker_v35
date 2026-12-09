@@ -73,3 +73,26 @@ def test_tracker_rejects_a_head_with_invalid_tensor_shape() -> None:
             ValueError, match=r"tensor with shape \(1, 4, 15, 15\)"
         ):
             nanotracker.NanoTrackORT(_BACKBONE, _HEAD)
+
+
+def test_diagnostics_does_not_commit_template_or_tracking_state() -> None:
+    """A candidate eligible for adaptation can be evaluated read-only."""
+    tracker = nanotracker.NanoTrackORT(
+        _BACKBONE, _HEAD, template_update_mode="adaptive",
+        template_update_threshold=0.0,
+    )
+    frame = np.full((96, 128, 3), 100, dtype=np.uint8)
+    tracker.init(frame, (12.0, 16.0, 30.0, 22.0))
+    committed = tracker.update(frame, dt=0.1)
+    template = tracker._appearance.features
+    timing = (tracker._last_update_time, tracker._last_template_time)
+
+    candidate = tracker.diagnose(frame, dt=0.1)
+
+    assert committed.score.template_updated
+    assert candidate.success
+    assert not candidate.score.template_updated
+    assert tracker.bbox == committed.bbox
+    assert tracker.last_score is committed.score
+    assert tracker._appearance.features is template
+    assert timing == (tracker._last_update_time, tracker._last_template_time)

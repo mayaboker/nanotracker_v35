@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from time import perf_counter
+from typing import Literal
 
 import numpy as np
 
@@ -25,12 +26,18 @@ class StabilizedKalmanTracker:
         tracker: nano_tracker.NanoTrackORT,
         *,
         template_threshold: float = 0.5,
+        stabilization_failure: Literal["skip", "diagnostic", "use"] = "use",
         stabilizer: stabilization.CameraStabilizer | None = None,
     ) -> None:
         """Compose an existing NanoTrack model with motion compensation."""
         if not np.isfinite(template_threshold) or not -1 <= template_threshold <= 1:
             raise ValueError("template_threshold must be in [-1, 1]")
+        if stabilization_failure not in ("skip", "diagnostic", "use"):
+            raise ValueError("stabilization_failure must be skip, diagnostic, or use")
         self._tracker = tracker
+        self.stabilization_failure = stabilization_failure
+        self.stabilization_succeeded = False
+        self.diagnostic_result: scoring.TrackingResult | None = None
         self.template_threshold = float(template_threshold)
         self._stabilizer = stabilizer or stabilization.CameraStabilizer()
         self._kalman: kalman.OCSortKalmanFilter | None = None
@@ -67,7 +74,10 @@ class StabilizedKalmanTracker:
     def init(self, frame: np.ndarray, bbox: Sequence[float]) -> None:
         """Initialize stabilization, NanoTrack, and the Kalman state."""
         _geometry.validate_frame(frame)
-        homography, _ = self._stabilizer.update_transform(frame)
+        homography, self.stabilization_succeeded = (
+            self._stabilizer.update_transform(frame)
+        )
+        self.diagnostic_result = None
         stabilized_bbox = _transform_center(bbox, homography)
         self._tracker.init(frame, bbox)
         self._kalman = kalman.OCSortKalmanFilter(stabilized_bbox)
@@ -91,8 +101,26 @@ class StabilizedKalmanTracker:
             raise ValueError("dt must be finite and >= 0")
         self._last_update_time = now
 
-        self._homography, _ = self._stabilizer.update_transform(frame)
+        self._homography, self.stabilization_succeeded = (
+            self._stabilizer.update_transform(frame)
+        )
+        self.diagnostic_result = None
         prediction = motion.predict()
+        if not self.stabilization_succeeded and self.stabilization_failure != "use":
+            if self.stabilization_failure == "diagnostic":
+                self.diagnostic_result = self._tracker.diagnose(frame, dt=elapsed)
+            self._search_from_prediction = True
+            self._low_template_frames += 1
+            score = (
+                self.diagnostic_result.score
+                if self.diagnostic_result is not None
+                else scoring.TrackingScore(0.0, None, None, 0.0, False, False)
+            )
+            return scoring.TrackingResult(
+                success=False,
+                bbox=self._estimate_bbox(motion),
+                score=score,
+            )
         if self._search_from_prediction:
             self._tracker._set_bbox(self._to_raw_bbox(prediction))
         result = self._tracker.update(frame, dt=elapsed)
@@ -121,9 +149,7 @@ class StabilizedKalmanTracker:
             self._estimation_frames = 0
             output_bbox = self._to_raw_bbox(filtered_bbox)
         else:
-            filtered_bbox = motion.hold(freeze_size=True)
-            output_bbox = self._to_raw_bbox(filtered_bbox)
-            self._estimation_frames += 1
+            output_bbox = self._estimate_bbox(motion)
         # Keep a valid candidate for reacquisition, even during estimation.
         self._search_from_prediction = not result.success
 
@@ -132,6 +158,11 @@ class StabilizedKalmanTracker:
             bbox=output_bbox,
             score=result.score,
         )
+
+    def _estimate_bbox(self, motion: kalman.OCSortKalmanFilter) -> scoring.BBox:
+        """Retain predicted center motion and freeze size on an unobserved frame."""
+        self._estimation_frames += 1
+        return self._to_raw_bbox(motion.hold(freeze_size=True))
 
     def _update_search_size(self, bbox: scoring.BBox) -> None:
         """Use the filtered size for the next crop around NanoTrack's center."""

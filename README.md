@@ -49,3 +49,9 @@ uv run python scripts/track_car1_stabilized_kalman.py \
 Use `--annotations path/to/annotations.csv` in place of `--bbox` to read
 the first box from a CSV with `x`, `y`, `width`, and `height` columns.
 Playback uses the video's frame rate. Press `q` or Escape to exit.
+
+Choose a stabilization failure mode in **Play stabilized NanoTrack Kalman**,
+or pass `--stabilization-failure` on the command line. `use` is the default and
+allows normal tracking and correction with the last camera transform. `skip`
+displays only the Kalman prediction. `diagnostic` also draws the NanoTrack
+candidate in blue and reports its scores without committing tracker state.

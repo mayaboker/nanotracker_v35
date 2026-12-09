@@ -134,7 +134,9 @@
         "--annotations",
         "data/${input:kalmanVideo}_annotations.csv",
         "--template-mode",
-        "${input:car1TemplateMode}"
+        "${input:car1TemplateMode}",
+        "--stabilization-failure",
+        "${input:stabilizationFailure}"
       ],
       "options": {
         "cwd": "${workspaceFolder}",
@@ -146,6 +148,13 @@
     }
   ],
   "inputs": [
+    {
+      "id": "stabilizationFailure",
+      "type": "pickString",
+      "description": "When camera stabilization fails",
+      "options": ["skip", "diagnostic", "use"],
+      "default": "use"
+    },
     {
       "id": "kalmanVideo",
       "type": "pickString",

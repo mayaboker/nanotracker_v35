@@ -5,6 +5,7 @@ from collections import deque
 import math
 from pathlib import Path
 import time
+from typing import Literal
 
 import cv2
 
@@ -20,6 +21,7 @@ def play(
     video_path: Path,
     bbox: tuple[float, float, float, float],
     template_mode: str,
+    stabilization_failure: Literal["skip", "diagnostic", "use"] = "use",
 ) -> None:
     """Track from a first-frame xywh box at the video's reported frame rate."""
     capture = cv2.VideoCapture(str(video_path))
@@ -39,6 +41,7 @@ def play(
                 template_update_mode=template_mode,
             ),
             template_threshold=0.5,
+            stabilization_failure=stabilization_failure,
         )
         tracker.init(frame, bbox)
         window_name = f"Stabilized NanoTrack Kalman — {video_path.name}"
@@ -54,14 +57,19 @@ def play(
                 output_fps = (
                     (len(display_times) - 1) / elapsed if elapsed > 0 else None
                 )
+                mode = "estimated" if tracker.used_estimation else "corrected"
+                stabilization = "ok" if tracker.stabilization_succeeded else "reused"
+                candidate = tracker.diagnostic_result
+                if candidate is not None:
+                    mode += " | blue: diagnostic candidate"
                 draw_result(
                     frame,
                     result,
                     frame_id=frame_id,
                     output_fps=output_fps,
                     display_success=not tracker.used_estimation,
-                    mode=("estimation" if tracker.used_estimation else "corrected"),
-                    tracker_bbox=result.bbox,
+                    mode=f"{mode} | stabilization={stabilization}",
+                    tracker_bbox=candidate.bbox if candidate is not None else None,
                 )
             cv2.imshow(window_name, frame)
             now = time.perf_counter()
@@ -98,6 +106,12 @@ def main() -> None:
     parser.add_argument(
         "--template-mode", choices=("fixed", "adaptive"), default="fixed"
     )
+    parser.add_argument(
+        "--stabilization-failure",
+        choices=("skip", "diagnostic", "use"),
+        default="use",
+        help="How to handle frames that reuse the previous camera transform",
+    )
     args = parser.parse_args()
     try:
         bbox = (
@@ -110,7 +124,7 @@ def main() -> None:
     except (OSError, ValueError) as error:
         parser.error(str(error))
     try:
-        play(args.video, bbox, args.template_mode)
+        play(args.video, bbox, args.template_mode, args.stabilization_failure)
     except (ValueError, RuntimeError) as error:
         parser.error(str(error))
 

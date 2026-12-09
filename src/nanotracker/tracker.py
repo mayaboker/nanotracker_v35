@@ -207,19 +207,37 @@ class NanoTrackORT:
         confidence thresholds to build the public result. A malformed model
         output stops at the validation branch and returns the previous box.
         """
+        return self._evaluate_frame(frame, dt, commit=True)
+
+    def diagnose(
+        self, frame: np.ndarray, *, dt: float | None = None
+    ) -> scoring.TrackingResult:
+        """Evaluate a candidate without committing search or template state."""
+        return self._evaluate_frame(frame, dt, commit=False)
+
+    def _evaluate_frame(
+        self, frame: np.ndarray, dt: float | None, *, commit: bool
+    ) -> scoring.TrackingResult:
         appearance, search_crop, now = self._prepare_frame(frame, dt)
+        if commit:
+            self._last_update_time = now
         prediction = self._inference(search_crop, appearance)
         if prediction is None:
-            return self._failed_result()
-
-        classification, localization = prediction
-        bbox, classifier_confidence = self._bbox_selection(
-            classification, localization, frame.shape
-        )
-        appearance_scores = self._check_appearance(
-            frame, appearance, classifier_confidence, now
-        )
-        return self._build_result(classifier_confidence, appearance_scores)
+            result = self._failed_result()
+        else:
+            classification, localization = prediction
+            bbox, confidence = self._geometry.select_box(
+                classification, localization, frame.shape, self._center, self._size
+            )
+            if commit:
+                self._set_bbox(bbox)
+            appearance_scores = self._check_appearance(
+                frame, appearance, bbox, confidence, now, adapt=commit
+            )
+            result = self._build_result(bbox, confidence, appearance_scores)
+        if commit:
+            self._last_score = result.score
+        return result
 
     # region Private helpers
 
@@ -233,7 +251,6 @@ class NanoTrackORT:
         elapsed = now - self._last_update_time if dt is None else float(dt)
         if not np.isfinite(elapsed) or elapsed < 0:
             raise ValueError("dt must be finite and >= 0")
-        self._last_update_time = now
 
         # Prepare is the first flow-chart branch: search near the previous box.
         search_crop, _ = self._geometry.crop(
@@ -261,39 +278,31 @@ class NanoTrackORT:
             return None
         return classification, localization
 
-    def _bbox_selection(
-        self,
-        classification: np.ndarray,
-        localization: np.ndarray,
-        frame_shape: tuple[int, ...],
-    ) -> tuple[scoring.BBox, float]:
-        """Rank valid candidates and save the selected box for the next frame."""
-        # Select applies penalties/windowing, then advances the search state.
-        bbox, classifier_confidence = self._geometry.select_box(
-            classification, localization, frame_shape, self._center, self._size
-        )
-        self._center = np.array([bbox[0] + bbox[2] / 2, bbox[1] + bbox[3] / 2])
-        self._size = np.array([bbox[2], bbox[3]])
-        return bbox, classifier_confidence
-
     def _check_appearance(
         self,
         frame: np.ndarray,
         appearance: _appearance.AppearanceTemplates,
+        bbox: scoring.BBox,
         classifier_confidence: float,
         now: float,
+        *,
+        adapt: bool,
     ) -> tuple[float | None, float | None, float | None, bool]:
         """Score appearance and adapt the template only after both gates pass."""
         if not self.appearance_scoring:
             return None, None, None, False
 
         # Compare the selected crop with the fixed reference and current template.
+        x, y, width, height = bbox
+        center = np.array([x + width / 2, y + height / 2])
+        size = np.array([width, height])
         candidate_crop, _ = self._geometry.crop(
-            frame, self._center, self._size, self._channel_average
+            frame, center, size, self._channel_average
         )
         candidate_features = self._models.features(candidate_crop)
         can_adapt = (
-            self.template_update_mode == "adaptive"
+            adapt
+            and self.template_update_mode == "adaptive"
             and classifier_confidence >= self.confidence_threshold
         )
         # The appearance threshold is the second gate for template adaptation.
@@ -311,6 +320,7 @@ class NanoTrackORT:
 
     def _build_result(
         self,
+        bbox: scoring.BBox,
         classifier_confidence: float,
         appearance_scores: tuple[float | None, float | None, float | None, bool],
     ) -> scoring.TrackingResult:
@@ -340,8 +350,7 @@ class NanoTrackORT:
             accepted=accepted,
             template_updated=template_updated,
         )
-        self._last_score = score
-        return scoring.TrackingResult(success=accepted, bbox=self.bbox, score=score)
+        return scoring.TrackingResult(success=accepted, bbox=bbox, score=score)
 
     def _failed_result(self) -> scoring.TrackingResult:
         """Return the previous box when model output fails validation."""
@@ -353,7 +362,6 @@ class NanoTrackORT:
             accepted=False,
             template_updated=False,
         )
-        self._last_score = score
         return scoring.TrackingResult(success=False, bbox=self.bbox, score=score)
 
     @staticmethod
