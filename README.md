@@ -31,6 +31,8 @@ Open the Command Palette with `Ctrl+Shift+P` or `Cmd+Shift+P`, choose
   original dataset frame 265.
 - **Play stabilized NanoTrack Kalman (car1, choose rate)** — play car1 at 10 or
   30 fps with a selectable template mode.
+- **Play car1 RKNN on Radxa (30 Hz)** — run the deployed tracker on the board
+  and forward its GUI to the local X display via SSH.
 
 The car1 playback tasks prompt for the video rate. Tracker tasks also prompt for
 the template mode where applicable. Tasks run through `uv` from the workspace
@@ -48,7 +50,9 @@ uv run python scripts/track_car1_stabilized_kalman.py \
 
 Use `--annotations path/to/annotations.csv` in place of `--bbox` to read
 the first box from a CSV with `x`, `y`, `width`, and `height` columns.
-Playback uses the video's frame rate. Press `q` or Escape to exit.
+The CLI defaults to the video's frame rate. Pass `--playback-speed uncapped`
+to process and display frames as fast as possible. The VS Code task defaults
+to uncapped. Press `q` or Escape to exit.
 
 Choose a stabilization failure mode in **Play stabilized NanoTrack Kalman**,
 or pass `--stabilization-failure` on the command line. `use` is the default and
@@ -60,3 +64,57 @@ To compare camera-motion feature selection, choose `fresh` or `reuse` in the
 task, or pass `--stabilization-features reuse` on the command line. The
 overlay shows per-frame stabilization time and whether it used fresh or
 cached points.
+
+## RK3588 headless benchmark
+
+The Rockchip backend uses RKNNLite for the two NanoTrack backbones and the
+tracking head. Camera motion compensation, appearance scoring, and Kalman
+filtering run on the CPU. The host conversion uses RKNN Toolkit2 2.3.2 and
+exports FP16 models for the RK3588.
+
+```bash
+python scripts/convert_nanotrack_rknn.py
+```
+
+On the board, use a Python environment with RKNN Toolkit Lite2, NumPy, and
+OpenCV. Run from the deployed project directory with the models in
+`models/rknn`. Set `--playback-speed realtime` to pace frames at the video
+rate or `uncapped` to measure maximum headless throughput.
+
+```bash
+PYTHONPATH=src OPENBLAS_NUM_THREADS=1 python scripts/benchmark_nanotrack_rknn.py \
+  --video data/car1_30hz.mp4 --annotations data/car1_30hz_annotations.csv \
+  --playback-speed uncapped
+```
+
+Both modes process every frame using the source frame interval. The JSON
+summary scores annotated frames after initialization and reports achieved FPS,
+processing latency, box IoU, and center error. In paced mode, it also counts
+frames that completed after their scheduled deadline.
+
+To compare video decoding backends, add `--video-backend mpp` for MPP
+hardware decode with CPU color conversion, or `--video-backend mpp-rga` to
+use RGA for conversion. Both options require PyGObject and the GStreamer
+Gst/GstVideo typelibs in the selected Python environment, plus the board's
+`mppvideodec` plugin. The RGA path requires the decoder's built-in RGA BGR output. The default
+`opencv` path works without those dependencies. These options also work
+with the RKNN GUI player.
+
+On the board, run three trials per backend in each playback mode. Record
+the JSON output from each run, keeping the CPU thread settings and video fixed.
+
+```bash
+for speed in realtime uncapped; do
+  for order in "opencv mpp mpp-rga" "mpp mpp-rga opencv" "mpp-rga opencv mpp"; do
+    for backend in $order; do
+      PYTHONPATH=src OPENBLAS_NUM_THREADS=1 python scripts/benchmark_nanotrack_rknn.py \
+        --video data/car1_30hz.mp4 --annotations data/car1_30hz_annotations.csv \
+        --playback-speed "$speed" --video-backend "$backend"
+    done
+  done
+done
+```
+
+Compare process CPU milliseconds per frame in paced mode, then compare
+throughput and p95 latency in uncapped mode. Each run should decode 877
+frames, track 876, and score 809 labeled frames.

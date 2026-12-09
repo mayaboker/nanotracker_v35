@@ -138,7 +138,9 @@
         "--stabilization-failure",
         "${input:stabilizationFailure}",
         "--stabilization-features",
-        "${input:stabilizationFeatures}"
+        "${input:stabilizationFeatures}",
+        "--playback-speed",
+        "${input:kalmanPlaybackSpeed}"
       ],
       "options": {
         "cwd": "${workspaceFolder}",
@@ -147,9 +149,27 @@
         }
       },
       "problemMatcher": []
+    },
+    {
+      "label": "Play car1 RKNN on Radxa (30 Hz)",
+      "type": "process",
+      "command": "ssh",
+      "args": [
+        "-X",
+        "radxa@10.0.0.58",
+        "cd ~/projects/nanotracker_v35_rknn && PYTHONPATH=src OPENBLAS_NUM_THREADS=1 QT_X11_NO_MITSHM=1 QT_XCB_NO_MITSHM=1 QT_XCB_GL_INTEGRATION=none ~/projects/fear_edge_tracker/.venv/bin/python scripts/track_car1_stabilized_kalman.py --video data/car1_30hz.mp4 --annotations data/car1_30hz_annotations.csv --rknn-model-dir models/rknn --template-mode adaptive --stabilization-features reuse --playback-speed realtime"
+      ],
+      "problemMatcher": []
     }
   ],
   "inputs": [
+    {
+      "id": "kalmanPlaybackSpeed",
+      "type": "pickString",
+      "description": "Choose playback speed",
+      "options": ["uncapped", "realtime"],
+      "default": "uncapped"
+    },
     {
       "id": "stabilizationFeatures",
       "type": "pickString",

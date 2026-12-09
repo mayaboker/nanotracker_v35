@@ -1,4 +1,4 @@
-"""NanoTrack V3 ONNX tracker with optional appearance scoring."""
+"""NanoTrack V3 tracker with optional appearance scoring."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ TemplateUpdateMode = Literal["fixed", "adaptive"]
 
 
 class NanoTrackORT:
-    """Track one target with NanoTrack V3 ONNX models.
+    """Track one target with NanoTrack V3 models.
 
     Args:
         backbone_path: Path to the simplified NanoTrack backbone model.
@@ -33,6 +33,7 @@ class NanoTrackORT:
         template_update_threshold: Minimum appearance confidence for adaptation.
         template_update_rate: Exponential update rate for the adaptive embedding.
         template_fc_hz: Pixel-template low-pass cutoff, or zero to bypass it.
+        inference: Optional model backend. Defaults to ONNX Runtime.
     """
 
     TEMPLATE_SIZE = 127
@@ -59,6 +60,7 @@ class NanoTrackORT:
         template_update_threshold: float = 0.8,
         template_update_rate: float = 0.1,
         template_fc_hz: float = 0.0,
+        inference: _inference.NanoTrackInference | None = None,
     ) -> None:
         self._validate_options(
             threads,
@@ -69,8 +71,12 @@ class NanoTrackORT:
             template_update_rate,
             template_update_mode,
         )
-        self._models = _inference.NanoTrackModels(
-            backbone_path, head_path, providers=providers, threads=threads
+        self._models = (
+            _inference.NanoTrackModels(
+                backbone_path, head_path, providers=providers, threads=threads
+            )
+            if inference is None
+            else inference
         )
 
         self.confidence_threshold = confidence_threshold

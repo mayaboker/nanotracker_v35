@@ -1,9 +1,27 @@
-"""ONNX Runtime sessions and tensor bindings for NanoTrack V3."""
+"""Inference interface and ONNX Runtime tensor bindings for NanoTrack V3."""
+
+from __future__ import annotations
 
 from collections.abc import Sequence
 
+from typing import Protocol, TYPE_CHECKING
+
 import numpy as np
-import onnxruntime as ort
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
+
+
+class NanoTrackInference(Protocol):
+    """Model operations required by the tracker."""
+
+    def features(self, tensor: np.ndarray) -> np.ndarray:
+        """Extract template or search features."""
+
+    def predict(
+        self, template_features: np.ndarray, search_features: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return classification logits and localization distances."""
 
 
 class NanoTrackModels:
@@ -17,6 +35,8 @@ class NanoTrackModels:
         providers: Sequence[str] | None,
         threads: int,
     ) -> None:
+        import onnxruntime as ort
+
         provider_list = (
             ["CPUExecutionProvider"] if providers is None else list(providers)
         )

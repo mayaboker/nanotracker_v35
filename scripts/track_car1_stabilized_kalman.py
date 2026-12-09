@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+from contextlib import nullcontext
 import math
 from pathlib import Path
 import time
@@ -10,6 +11,9 @@ from typing import Literal
 import cv2
 
 from nanotracker import CameraStabilizer, NanoTrackORT, StabilizedKalmanTracker
+from nanotracker._inference import NanoTrackInference
+from nanotracker.rknn import NanoTrackRKNN
+from nanotracker.video import open_video
 
 try:
     from scripts.track_car1 import draw_result, first_annotation
@@ -23,37 +27,51 @@ def play(
     template_mode: str,
     stabilization_failure: Literal["skip", "diagnostic", "use"] = "use",
     stabilization_features: Literal["fresh", "reuse"] = "fresh",
+    playback_speed: Literal["realtime", "uncapped"] = "realtime",
+    *,
+    inference: NanoTrackInference | None = None,
+    video_backend: str = "opencv",
 ) -> None:
-    """Track from a first-frame xywh box at the video's reported frame rate."""
-    capture = cv2.VideoCapture(str(video_path))
+    """Track every frame from a first-frame xywh box."""
+    capture = open_video(video_path, video_backend)
     try:
-        if not capture.isOpened():
-            raise RuntimeError(f"Could not open video: {video_path}")
         ok, frame = capture.read()
         if not ok:
             raise RuntimeError(f"Could not read the first frame: {video_path}")
         fps = capture.get(cv2.CAP_PROP_FPS)
         if not math.isfinite(fps) or fps <= 0:
-            raise RuntimeError(f"Could not determine the frame rate: {video_path}")
+            raise RuntimeError(
+                f"Could not determine the frame rate: {video_path}"
+            )
 
-        stabilizer = CameraStabilizer(reuse_features=stabilization_features == "reuse")
+        stabilizer = CameraStabilizer(
+            reuse_features=stabilization_features == "reuse"
+        )
         tracker = StabilizedKalmanTracker(
             NanoTrackORT(
                 appearance_scoring=True,
                 template_update_mode=template_mode,
+                inference=inference,
             ),
             template_threshold=0.5,
             stabilization_failure=stabilization_failure,
             stabilizer=stabilizer,
         )
         tracker.init(frame, bbox)
-        window_name = f"Stabilized NanoTrack Kalman — {video_path.name}"
+        backend = "RKNN" if isinstance(inference, NanoTrackRKNN) else "ONNX"
+        window_name = (
+            f"Stabilized NanoTrack Kalman ({backend}) - {video_path.name}"
+        )
         frame_interval = 1 / fps
         next_frame_at = time.perf_counter()
         frame_id = 1
         display_times: deque[float] = deque(maxlen=13)
         while True:
-            result = tracker.update(frame) if frame_id > 1 else None
+            result = (
+                tracker.update(frame, dt=frame_interval)
+                if frame_id > 1
+                else None
+            )
             if result is not None:
                 display_times.append(time.perf_counter())
                 elapsed = display_times[-1] - display_times[0]
@@ -61,9 +79,13 @@ def play(
                     (len(display_times) - 1) / elapsed if elapsed > 0 else None
                 )
                 mode = "estimated" if tracker.used_estimation else "corrected"
-                stabilization = "ok" if tracker.stabilization_succeeded else "reused"
-                features = "cached" if stabilizer.used_cached_features else "fresh"
-                mode += f" | GMC {tracker.stabilization_ms:.2f} ms ({features})"
+                stabilization = (
+                    "ok" if tracker.stabilization_succeeded else "reused"
+                )
+                features = (
+                    "cached" if stabilizer.used_cached_features else "fresh"
+                )
+                mode += f" | {backend} | GMC {tracker.stabilization_ms:.2f} ms ({features})"
                 candidate = tracker.diagnostic_result
                 if candidate is not None:
                     mode += " | blue: diagnostic candidate"
@@ -74,13 +96,19 @@ def play(
                     output_fps=output_fps,
                     display_success=not tracker.used_estimation,
                     mode=f"{mode} | stabilization={stabilization}",
-                    tracker_bbox=candidate.bbox if candidate is not None else None,
+                    tracker_bbox=(
+                        candidate.bbox if candidate is not None else None
+                    ),
                 )
             cv2.imshow(window_name, frame)
-            now = time.perf_counter()
-            next_frame_at = max(next_frame_at + frame_interval, now)
-            delay_ms = max(1, round(1000 * (next_frame_at - now)))
-            if cv2.waitKey(delay_ms) & 0xFF in (ord("q"), 27):
+            if playback_speed == "uncapped":
+                key = cv2.pollKey()
+            else:
+                now = time.perf_counter()
+                next_frame_at = max(next_frame_at + frame_interval, now)
+                delay_ms = max(1, round(1000 * (next_frame_at - now)))
+                key = cv2.waitKey(delay_ms)
+            if key & 0xFF in (ord("q"), 27):
                 break
             ok, frame = capture.read()
             if not ok:
@@ -123,6 +151,22 @@ def main() -> None:
         default="fresh",
         help="Detect fresh corners every frame or reuse accepted optical-flow points",
     )
+    parser.add_argument(
+        "--playback-speed",
+        choices=("realtime", "uncapped"),
+        default="realtime",
+        help="Pace playback at the video frame rate or process frames as fast as possible",
+    )
+    parser.add_argument(
+        "--rknn-model-dir",
+        type=Path,
+        help="Use the RK3588 models in this directory instead of ONNX Runtime",
+    )
+    parser.add_argument(
+        "--video-backend",
+        choices=("opencv", "mpp", "mpp-rga"),
+        default="opencv",
+    )
     args = parser.parse_args()
     try:
         bbox = (
@@ -135,11 +179,23 @@ def main() -> None:
     except (OSError, ValueError) as error:
         parser.error(str(error))
     try:
-        play(
-            args.video, bbox, args.template_mode, args.stabilization_failure,
-            args.stabilization_features,
-        )
-    except (ValueError, RuntimeError) as error:
+        if args.rknn_model_dir is not None:
+            cv2.setNumThreads(1)
+            backend = NanoTrackRKNN(args.rknn_model_dir)
+        else:
+            backend = nullcontext()
+        with backend as inference:
+            play(
+                args.video,
+                bbox,
+                args.template_mode,
+                args.stabilization_failure,
+                args.stabilization_features,
+                args.playback_speed,
+                inference=inference,
+                video_backend=args.video_backend,
+            )
+    except (ImportError, ValueError, RuntimeError) as error:
         parser.error(str(error))
 
 
