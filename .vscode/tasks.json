@@ -99,6 +99,29 @@
       "problemMatcher": []
     },
     {
+      "label": "Play stabilized NanoTrack Kalman (car1, choose rate)",
+      "type": "process",
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "scripts/track_car1_stabilized_kalman.py",
+        "--video",
+        "data/car1_${input:car1KalmanRate}hz.mp4",
+        "--annotations",
+        "data/car1_${input:car1KalmanRate}hz_annotations.csv",
+        "--template-mode",
+        "${input:car1TemplateMode}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "OPENBLAS_NUM_THREADS": "1"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Play stabilized NanoTrack Kalman",
       "type": "process",
       "command": "uv",
@@ -106,8 +129,10 @@
         "run",
         "python",
         "scripts/track_car1_stabilized_kalman.py",
-        "--rate",
-        "${input:car1KalmanRate}",
+        "--video",
+        "data/${input:kalmanVideo}.mp4",
+        "--annotations",
+        "data/${input:kalmanVideo}_annotations.csv",
         "--template-mode",
         "${input:car1TemplateMode}"
       ],
@@ -121,6 +146,22 @@
     }
   ],
   "inputs": [
+    {
+      "id": "kalmanVideo",
+      "type": "pickString",
+      "description": "Choose a video and frame rate",
+      "options": [
+        {"label": "car1 (30 fps)", "value": "car1_30hz"},
+        {"label": "car9 (30 fps)", "value": "car9_30hz"},
+        {"label": "car14 (30 fps)", "value": "car14_30hz"},
+        {"label": "truck2 (30 fps)", "value": "truck2_30hz"},
+        {"label": "truck2 (10 fps)", "value": "truck2_10hz"},
+        {"label": "truck4 (30 fps)", "value": "truck4_30hz"},
+        {"label": "wakeboard1 (10 fps)", "value": "wakeboard1_10hz"},
+        {"label": "wakeboard4 (10 fps)", "value": "wakeboard4_10hz"}
+      ],
+      "default": "car1_30hz"
+    },
     {
       "id": "car1Hz",
       "type": "pickString",
