@@ -27,3 +27,22 @@ functions may have different usage.
 
 For the order in which these modules process frames, see the
 [video pipeline and sequence diagrams](stabilized-kalman-video-pipeline.md).
+
+## File usage check
+
+All 12 files under `src/nanotracker/` have a use. No files were removed.
+
+| File | Used by or for |
+| --- | --- |
+| `__init__.py` | Exposes the public API when scripts and tests import `nanotracker`. |
+| `_appearance.py` | Stores and scores appearance templates for `NanoTrackORT`. |
+| `_geometry.py` | Handles crops, box geometry, and frame validation for both trackers. |
+| `_inference.py` | Provides the inference interface and default ONNX backend for `NanoTrackORT`. |
+| `kalman.py` | Predicts and corrects boxes in the stabilized tracker and Kalman demos. |
+| `py.typed` | Marks the installed package as typed. Verified in the built wheel. |
+| `rknn.py` | Provides optional Rockchip inference for the stabilized player and RKNN benchmark. |
+| `scoring.py` | Provides result types and similarity functions used by both trackers. |
+| `stabilization.py` | Estimates camera motion for the stabilized tracker and demo. |
+| `stabilized_tracker.py` | Runs frame-by-frame tracking for the stabilized player and RKNN benchmark. |
+| `tracker.py` | Runs NanoTrack in the standalone player and inside the stabilized tracker. |
+| `video.py` | Decodes frames for the stabilized player and RKNN benchmark. |

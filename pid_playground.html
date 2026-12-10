@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PID tuning playground</title>
+<meta name="claude:search" content="An interactive PID controller simulator for learning control without heavy math. Pick a hovering drone or a car on cruise control, give it a step input, move the Kp, Ki and Kd sliders and watch the step response, control effort and metrics like overshoot and settling time update live. Includes disturbances, sensor noise, anti-windup, a comparison ghost trace, a tuning recipe and a roadmap toward ADRC. Steel-grey control-panel look with a red response trace.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday learning, calm and exact like a lab bench
+   IDEA the front panel of a control-lab test rig: knobs on the left, scope trace in the middle, the machine on the right
+   PICTURE a live step-response scope (output over setpoint, effort strip below) plus the drone or speedometer moving with it
+   COLOUR steel panel, white bench, black ink, alarm red for the response trace
+   TYPE Inter Tight 600 for titles and readouts, Inter for text
+   LAYOUT laptop: controls | scope | machine; 720px: scope+machine, controls under; phone: title, scope, machine, controls */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#16191c);--panel:light-dark(#d5dbe0,#22272b);--ink:light-dark(#0d0f10,#eef1f3);--mute:light-dark(#525b63,#a3adb6);--rule:light-dark(#b4bcc4,#3a4248);--red:light-dark(#e8251a,#ff5c4d);--ghost:light-dark(#a7b0b8,#5b646c);--tint:light-dark(#fbe3e1,#3a2422)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,.num{font-family:"Inter Tight",Inter,system-ui,sans-serif;font-weight:600;letter-spacing:-.02em}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+button,input{font:inherit;color:inherit}
+button:focus-visible,input:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{background:var(--panel);padding-bottom:18px}
+.top h1{font-size:clamp(32px,4.4vw,46px);line-height:1.05;margin:0 0 8px;text-wrap:balance}
+.top p{margin:0;max-width:68ch;color:var(--mute)}
+</style>
+<header class="band top"><div class="wrap">
+<h1>PID tuning playground</h1>
+<p>Give a simple machine a step command, turn three knobs, and watch what each one does. Start with the drone: it hovers against gravity, so it needs all three terms. The car is even simpler and a good first warm-up.</p>
+</div></header>
+
+<style>
+.lab{display:grid;gap:20px 28px;grid-template-columns:300px minmax(0,1fr) 170px;grid-template-areas:"ctl fig view";align-items:start}
+.ctl{grid-area:ctl}.figwrap{grid-area:fig}.view{grid-area:view}
+@media(max-width:1000px){.lab{grid-template-columns:minmax(0,1fr) 150px;grid-template-areas:"fig view" "ctl ctl"}}
+@media(max-width:600px){.lab{grid-template-columns:minmax(0,1fr);grid-template-areas:"fig" "view" "ctl"}}
+.labband{background:var(--panel);padding-top:4px}
+.scope{background:var(--bg);border:1px solid var(--rule);border-radius:6px}
+.fig{position:relative;min-height:400px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:ew-resize}
+svg text{font:13px Inter,system-ui,sans-serif;fill:var(--mute);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--rule)}
+.stats div{padding:10px 14px;border-right:1px solid var(--rule)}
+.stats div:last-child{border-right:0}
+.stats b{display:block;font:600 20px/1.2 "Inter Tight",Inter,sans-serif;white-space:nowrap;font-variant-numeric:tabular-nums}
+.stats span{font-size:13px;color:var(--mute)}
+.hint{margin:0;padding:12px 14px;border-top:1px solid var(--rule);background:var(--tint);border-radius:0 0 6px 6px}
+.view .scope{position:relative;height:100%;min-height:400px}
+.view svg{position:absolute;inset:0;width:100%;height:100%}
+.vread{position:absolute;left:0;right:0;bottom:10px;text-align:center;font-size:13px;color:var(--mute)}
+.vread b{display:block;color:var(--ink);font:600 20px "Inter Tight",Inter,sans-serif;font-variant-numeric:tabular-nums}
+@media(max-width:760px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stats div:nth-child(2n){border-right:0}.stats div{border-bottom:1px solid var(--rule)}}
+@media(max-width:600px){.view .scope{min-height:180px}.fig{min-height:340px}}
+.ctl h2{font-size:15px;margin:18px 0 8px}
+.ctl h2:first-child{margin-top:0}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button,.btn{min-height:44px;padding:8px 14px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.seg button:hover,.btn:hover{border-color:var(--ink)}
+.knob{margin-bottom:12px}
+.knob label{display:flex;justify-content:space-between;gap:8px;font-weight:500}
+.knob output{font:600 17px "Inter Tight",Inter,sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.knob small{display:block;color:var(--mute);font-size:13px;line-height:1.35}
+input[type=range]{width:100%;height:32px;margin:2px 0;background:none;-webkit-appearance:none;appearance:none}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:var(--rule)}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--rule)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:-8px;border-radius:50%;background:var(--ink);border:3px solid var(--bg)}
+input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--ink);border:3px solid var(--bg)}
+.chk{display:flex;align-items:center;gap:10px;min-height:40px;cursor:pointer}
+.chk input{width:20px;height:20px;accent-color:var(--red);flex:none}
+.chk small{color:var(--mute);font-size:13px;display:block;line-height:1.3}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.sample{font-size:13px;color:var(--mute);margin:10px 0 0}
+</style>
+<section class="band labband"><div class="wrap lab">
+ <div class="figwrap"><div class="scope">
+  <div class="fig" id="figbox"><svg id="chart" aria-label="Step response chart"></svg></div>
+  <div class="stats" id="stats"></div>
+  <p class="hint" id="hint"></p>
+ </div></div>
+ <div class="view"><div class="scope"><svg id="machine" aria-label="The machine at the cursor time"></svg><div class="vread" id="vread"></div></div></div>
+ <div class="ctl">
+  <h2>Machine</h2>
+  <div class="seg" id="sysSeg"><button data-s="drone" aria-pressed="true">Hovering drone</button><button data-s="car" aria-pressed="false">Car cruise control</button></div>
+  <h2>Start from a preset</h2>
+  <div class="seg" id="presets"></div>
+  <h2>Knobs</h2>
+  <div id="knobs"></div>
+  <h2>Make it harder</h2>
+  <label class="chk"><input type="checkbox" id="oDist"><span><span id="distLbl">Disturbance</span><small>Tests how well it rejects a push</small></span></label>
+  <label class="chk"><input type="checkbox" id="oNoise"><span>Sensor noise<small>Watch what Kd does to the effort</small></span></label>
+  <label class="chk"><input type="checkbox" id="oAw" checked><span>Anti-windup<small>Turn off to see integral windup</small></span></label>
+  <div class="row"><button class="btn" id="bKeep">Keep this run to compare</button><button class="btn" id="bClear">Clear</button><button class="btn" id="bPlay">Play ▶</button></div>
+  <p class="sample">Drag across the chart to move the time cursor.</p>
+ </div>
+</div></section>
+
+<style>
+.learn{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 48px}
+@media(max-width:800px){.learn{grid-template-columns:minmax(0,1fr)}}
+.learn h2{font-size:clamp(24px,2.6vw,30px);line-height:1.1;margin:0 0 12px}
+.learn p,.learn li{max-width:66ch}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px 9px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;font-size:14px;color:var(--mute)}
+td:first-child{font-weight:600;white-space:nowrap}
+.up{color:var(--red);font-weight:600}
+ol{padding-left:1.3em;margin:0}ol li{margin-bottom:8px}
+.road{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;margin-top:8px}
+.road div{padding:14px 14px 14px 0;border-top:4px solid var(--ink);margin-right:10px}
+.road div:last-child{border-color:var(--red)}
+.road b{display:block;font-family:"Inter Tight",Inter,sans-serif;font-size:18px;margin-bottom:4px}
+.road span{font-size:14px;color:var(--mute);display:block;line-height:1.45}
+@media(max-width:800px){.road{grid-template-columns:minmax(0,1fr)}}
+.full{grid-column:1/-1}
+</style>
+<section class="band"><div class="wrap learn">
+ <div>
+  <h2>What each knob does</h2>
+  <p>PID only looks at the <b>error</b>: target minus where you are now. Each term reacts to it differently.</p>
+  <div class="scroll"><table>
+   <thead><tr><th>Knob</th><th>Looks at</th><th>Turn it up and…</th></tr></thead>
+   <tbody>
+    <tr><td>Kp</td><td>The error now</td><td>Faster rise, <span class="up">more overshoot</span>, smaller (but not zero) leftover gap</td></tr>
+    <tr><td>Ki</td><td>The error added up over time</td><td>Leftover gap goes to <b>zero</b>, but <span class="up">more overshoot</span> and slower wobbles if too big</td></tr>
+    <tr><td>Kd</td><td>How fast the error is changing</td><td>Acts like a brake: less overshoot, calmer settling, but <span class="up">amplifies sensor noise</span></td></tr>
+   </tbody>
+  </table></div>
+  <p>Why the drone needs Ki: gravity pulls all the time. With P alone, the drone only makes extra thrust when it is below the target, so it hangs a little low forever. The integral keeps growing until it supplies exactly the hover thrust.</p>
+ </div>
+ <div>
+  <h2>A tuning recipe you can repeat</h2>
+  <ol>
+   <li>Set Ki and Kd to zero. Raise <b>Kp</b> until the response is quick and starts to bounce.</li>
+   <li>Raise <b>Kd</b> until the bouncing calms down and overshoot is small.</li>
+   <li>Raise <b>Ki</b> slowly until the leftover gap disappears in a reasonable time. Stop when overshoot comes back.</li>
+   <li>Switch on the disturbance. Does it recover fast enough? A bit more Ki helps.</li>
+   <li>Switch on noise. If the effort strip turns into a fuzzy band, lower Kd.</li>
+   <li>Press “Keep this run” before each change so you can see better or worse.</li>
+  </ol>
+ </div>
+ <div class="full">
+  <h2>Your path from PID to ADRC</h2>
+  <div class="road">
+   <div><b>1. Car, P and PI</b><span>One state, no bouncing. Learn steady-state error and why I fixes it.</span></div>
+   <div><b>2. Drone, full PID</b><span>Two states, gravity, overshoot. Learn the recipe above.</span></div>
+   <div><b>3. Real-world trouble</b><span>Saturation, windup, noise, disturbances. All switchable here.</span></div>
+   <div><b>4. Code it yourself</b><span>Write the same loop in Python: about 40 lines, one plot.</span></div>
+   <div><b>5. ADRC</b><span>Instead of tuning I to fight gravity and wind, an observer estimates the “total disturbance” and cancels it.</span></div>
+  </div>
+ </div>
+</div></section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const SYS={
+ drone:{y:'Height',yu:'m',u:'Thrust',uu:'N',T:20,uMin:0,uMax:25,sp:5,spMax:10,spStep:0.5,noise:0.03,tf:0.05,
+  g:{kp:[0,40,0.5],ki:[0,30,0.5],kd:[0,15,0.25]},
+  dist:{t:10,v:3,label:'Downdraft of 3 N at 10 s'},
+  presets:{'P only':[6,0,0],'PD':[6,0,3],'PID':[8,4,4],'Too much Ki':[8,20,4]},
+  init:()=>[0,0],
+  step:(s,u,d,dt)=>{let[h,v]=s;const a=(u-9.81-0.4*v-d)/1;v+=a*dt;h+=v*dt;if(h<0){h=0;if(v<0)v=0}return[h,v]}},
+ car:{y:'Speed',yu:'m/s',u:'Engine force',uu:'N',T:60,uMin:-3000,uMax:3000,sp:25,spMax:40,spStep:1,noise:0.15,tf:0.3,
+  g:{kp:[0,3000,10],ki:[0,500,5],kd:[0,1000,10]},
+  dist:{t:30,v:500,label:'Road turns uphill at 30 s'},
+  presets:{'P only':[200,0,0],'PI':[600,120,0],'Too much Ki':[600,450,0]},
+  init:()=>[0],
+  step:(s,u,d,dt)=>{let v=s[0];v+=(u-50*v-d)/1000*dt;return[v]}}
+};
+const KN=[['kp','Kp','proportional: push harder the further you are'],['ki','Ki','integral: push harder the longer you have been off'],['kd','Kd','derivative: brake when closing in fast'],['sp','Target','the step input: where you want to be']];
+let key='drone',P={},run=null,ghost=null,tc=0,playing=0;
+const fmt=(x,d=2)=>Number.isFinite(x)?(+x.toFixed(d)).toString():'—';
+
+function gauss(r){const u=r()||1e-9,v=r();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+function rng(seed){let s=seed;return()=>(s=s*16807%2147483647)/2147483647}
+
+function sim(){
+ const S=SYS[key],dt=0.002,Ts=0.01,n=Math.round(S.T/dt),ev=Math.round(Ts/dt),r=rng(12345);
+ const noise=$('oNoise').checked,dist=$('oDist').checked,aw=$('oAw').checked;
+ let s=S.init(),I=0,u=0,dF=0,yp=null;const t=[],y=[],U=[];let sat=0;
+ for(let k=0;k<=n;k++){
+  if(k%ev===0){
+   const ym=s[0]+(noise?S.noise*gauss(r):0),e=P.sp-ym;
+   if(yp===null)yp=ym;
+   dF+=((ym-yp)/Ts-dF)*Ts/(S.tf+Ts);yp=ym;
+   const raw=P.kp*e+P.ki*I-P.kd*dF;
+   const push=(raw>S.uMax&&e>0)||(raw<S.uMin&&e<0);
+   if(!aw||!push)I+=e*Ts;
+   u=Math.min(S.uMax,Math.max(S.uMin,raw));if(u!==raw)sat++;
+   t.push(k*dt);y.push(s[0]);U.push(u);
+  }
+  s=S.step(s,u,dist&&k*dt>=S.dist.t?S.dist.v:0,dt);
+ }
+ return{t,y,U,sat:sat/t.length,sp:P.sp,dist};
+}
+
+function metrics(R){
+ const S=SYS[key],sp=R.sp,te=R.dist?S.dist.t:S.T;let iE=R.t.findIndex(x=>x>=te);if(iE<0)iE=R.t.length-1;
+ let t10=null,t90=null,mx=-1e9,last=-1;const band=0.02*sp;
+ for(let i=0;i<=iE;i++){const v=R.y[i];if(t10===null&&v>=0.1*sp)t10=R.t[i];if(t90===null&&v>=0.9*sp)t90=R.t[i];if(v>mx)mx=v;if(Math.abs(v-sp)>band)last=i}
+ let m=0,c=0;for(let i=iE;i>=0&&R.t[i]>=R.t[iE]-1;i--){m+=R.y[i];c++}
+ const ss=sp-m/c,os=Math.max(0,(mx-sp)/sp*100),ts=last>=iE?null:R.t[last+1];
+ let dip=null;if(R.dist){dip=0;for(let i=iE;i<R.t.length;i++)dip=Math.max(dip,Math.abs(R.y[i]-sp))}
+ return{rise:t90!==null&&t10!==null?t90-t10:null,os,ts,ss,dip,sat:R.sat*100};
+}
+
+function hint(m){
+ const S=SYS[key],sp=P.sp;
+ if(Math.abs(m.ss)>0.03*sp&&P.ki===0)return`It stops short of the target and stays there (${fmt(m.ss)} ${S.yu} gap). That is steady-state error: add some Ki.`;
+ if(m.os>25)return`Big overshoot (${fmt(m.os,0)}%). ${key==='drone'?'Add Kd to brake the swing, or lower':'Lower'} Kp${P.ki>0?' or Ki':''}.`;
+ if(m.ts===null)return'Still wobbling or drifting at the end. '+(key==='drone'?'Add Kd or lower Kp.':'Lower Ki or raise Kp.');
+ if(Math.abs(m.ss)>0.02*sp)return'Close, but a small gap remains. Raise Ki a little.';
+ if(m.os>8)return`Fast, with ${fmt(m.os,0)}% overshoot. ${key==='drone'?'A little more Kd':'Slightly less Ki'} would smooth it.`;
+ if(m.ts>S.T*0.45)return'Smooth but slow to settle. Raise Kp, then re-balance the others.';
+ return'Nicely tuned: quick, little overshoot, settles on target. Now switch on the disturbance or the noise.';
+}
+
+function nice(a,b,n){const st=Math.pow(10,Math.floor(Math.log10((b-a)/n)));const f=[1,2,2.5,5,10].find(f=>(b-a)/(f*st)<=n)*st;const o=[];for(let v=Math.ceil(a/f)*f;v<=b+1e-9;v+=f)o.push(+v.toFixed(6));return o}
+
+const ch=$('chart');let G={};
+function draw(){
+ if(!run)return;const S=SYS[key],W=ch.clientWidth,H=ch.clientHeight,sm=W<520;
+ const L=sm?40:52,Rm=14,T0=30,hA=Math.round((H-76)*0.7),gap=34,hB=H-T0-hA-gap-24;
+ const all=run.y.concat(ghost&&ghost.key===key?ghost.y:[]);
+ const yMax=nice(0,Math.max(P.sp*1.4,...all)*1.02,5).at(-1)||1,yMin=Math.min(0,...all);
+ const X=t=>L+t/S.T*(W-L-Rm),Y=v=>T0+hA-(v-yMin)/(yMax-yMin)*hA;
+ const b0=T0+hA+gap,UY=v=>b0+hB-(v-S.uMin)/(S.uMax-S.uMin)*hB;
+ G={X,L,W,Rm,T:S.T,yMax};
+ const st=Math.max(1,Math.floor(run.t.length/(W*1.5)));
+ const path=(ys,f)=>{let d='';for(let i=0;i<run.t.length;i+=st)d+=(d?'L':'M')+X(run.t[i]).toFixed(1)+','+f(ys[i]).toFixed(1);return d};
+ let o='';
+ const yt=nice(yMin,yMax,sm?4:6),xt=nice(0,S.T,sm?4:8);
+ yt.forEach(v=>o+=`<line x1="${L}" x2="${W-Rm}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--rule)" stroke-width="1"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end">${v}</text>`);
+ xt.forEach(v=>o+=`<text x="${X(v)}" y="${H-6}" text-anchor="middle">${v}${v===xt.at(-1)?' s':''}</text>`);
+ o+=`<text x="${L}" y="${T0-12}" style="fill:var(--ink)">${S.y} (${S.yu})</text>`;
+ if(run.dist){const dx=X(S.dist.t);o+=`<rect x="${dx}" y="${T0}" width="${W-Rm-dx}" height="${H-T0-24}" fill="var(--tint)" opacity=".6"/><text x="${dx+6}" y="${T0+hA-6}">${sm?'push':S.dist.label.replace(/ at.*/,'')}</text>`}
+ o+=`<path d="M${L},${Y(0)}H${X(0)}V${Y(P.sp)}H${W-Rm}" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="6 5"/><text x="${W-Rm}" y="${Y(P.sp)-8}" text-anchor="end" style="fill:var(--ink)">target ${P.sp} ${S.yu}</text>`;
+ if(ghost&&ghost.key===key)o+=`<path d="${path(ghost.y,Y)}" fill="none" stroke="var(--ghost)" stroke-width="2.5"/>`;
+ o+=`<path d="${path(run.y,Y)}" fill="none" stroke="var(--red)" stroke-width="3" stroke-linejoin="round"/>`;
+ // effort strip
+ o+=`<rect x="${L}" y="${b0}" width="${W-L-Rm}" height="${hB}" fill="none" stroke="var(--rule)"/>`;
+ [S.uMin,S.uMax].forEach(v=>o+=`<line x1="${L}" x2="${W-Rm}" y1="${UY(v)}" y2="${UY(v)}" stroke="var(--red)" stroke-dasharray="2 4" opacity=".7"/><text x="${L-8}" y="${UY(v)+4}" text-anchor="end">${sm?Math.round(v/ (Math.abs(v)>=1000?1000:1))+(Math.abs(v)>=1000?'k':''):v}</text>`);
+ if(S.uMin<0)o+=`<line x1="${L}" x2="${W-Rm}" y1="${UY(0)}" y2="${UY(0)}" stroke="var(--rule)"/>`;
+ if(ghost&&ghost.key===key)o+=`<path d="${path(ghost.U,UY)}" fill="none" stroke="var(--ghost)" stroke-width="1.5"/>`;
+ o+=`<path d="${path(run.U,UY)}" fill="none" stroke="var(--ink)" stroke-width="1.5"/>`;
+ o+=`<text x="${L}" y="${b0-8}" style="fill:var(--ink)">${S.u} (${S.uu}) · dotted lines are the motor’s limits</text>`;
+ const cx=X(tc);o+=`<line x1="${cx}" x2="${cx}" y1="${T0}" y2="${b0+hB}" stroke="var(--ink)" opacity=".35"/><circle cx="${cx}" cy="${Y(at(run.y))}" r="5" fill="var(--red)" stroke="var(--bg)" stroke-width="2"/>`;
+ ch.innerHTML=o;
+}
+const at=a=>a[Math.min(a.length-1,Math.round(tc/0.01))];
+
+const mc=$('machine');
+function drawMachine(){
+ if(!run)return;const S=SYS[key],W=mc.clientWidth,H=mc.clientHeight-50,y=at(run.y),u=at(run.U),dOn=run.dist&&tc>=S.dist.t;let o='';
+ if(key==='drone'){
+  const top=16,bot=H-14,ym=Math.max(G.yMax||P.sp*1.4,1),Y=v=>bot-v/ym*(bot-top),cx=W/2,dy=Y(y);
+  o+=`<rect x="0" y="${bot}" width="${W}" height="${H-bot+50}" fill="var(--panel)"/>`;
+  o+=`<line x1="8" x2="${W-8}" y1="${Y(P.sp)}" y2="${Y(P.sp)}" stroke="var(--ink)" stroke-dasharray="6 5"/><text x="8" y="${Y(P.sp)-6}">target</text>`;
+  if(dOn)for(let i=0;i<3;i++){const x=W*(0.2+0.3*i);o+=`<path d="M${x},${top+4}v26m-5,-7l5,7l5,-7" fill="none" stroke="var(--mute)" stroke-width="2"/>`}
+  const th=u/S.uMax*34;o+=`<path d="M${cx-24},${dy+8}v${th}M${cx+24},${dy+8}v${th}" stroke="var(--red)" stroke-width="4" stroke-linecap="round" opacity=".75"/>`;
+  o+=`<rect x="${cx-30}" y="${dy-3}" width="60" height="5" rx="2" fill="var(--ink)"/><rect x="${cx-12}" y="${dy-8}" width="24" height="15" rx="5" fill="var(--ink)"/><ellipse cx="${cx-26}" cy="${dy-6}" rx="13" ry="3" fill="var(--mute)"/><ellipse cx="${cx+26}" cy="${dy-6}" rx="13" ry="3" fill="var(--mute)"/><circle cx="${cx}" cy="${dy}" r="3" fill="var(--red)"/>`;
+ }else{
+  const cx=W/2,cy=H*0.5,R=Math.min(W*0.42,H*0.38),vm=S.spMax*1.25,A=v=>(-210+Math.min(Math.max(v,0),vm)/vm*240)*Math.PI/180;
+  const pt=(v,r)=>[cx+r*Math.cos(A(v)),cy+r*Math.sin(A(v))];
+  const [a1,b1]=pt(0,R),[a2,b2]=pt(vm,R);o+=`<path d="M${a1},${b1}A${R},${R} 0 1 1 ${a2},${b2}" fill="none" stroke="var(--rule)" stroke-width="8"/>`;
+  for(let v=0;v<=vm;v+=10){const[p,q]=pt(v,R-10),[p2,q2]=pt(v,R-2);o+=`<line x1="${p}" y1="${q}" x2="${p2}" y2="${q2}" stroke="var(--ink)" stroke-width="2"/>`}
+  const[tx,ty]=pt(P.sp,R+8),[tx2,ty2]=pt(P.sp,R-14);o+=`<line x1="${tx}" y1="${ty}" x2="${tx2}" y2="${ty2}" stroke="var(--red)" stroke-width="4"/>`;
+  const[nx,ny]=pt(y,R-16);o+=`<line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="var(--red)" stroke-width="4" stroke-linecap="round"/><circle cx="${cx}" cy="${cy}" r="7" fill="var(--ink)"/>`;
+  if(dOn)o+=`<path d="M${W*0.15},${H-8}L${W*0.85},${H-34}V${H-8}Z" fill="var(--panel)"/><text x="${W/2}" y="${H-12}" text-anchor="middle" style="fill:var(--ink)">uphill</text>`;
+ }
+ mc.innerHTML=o;
+ $('vread').innerHTML=`<b>${fmt(y,key==='car'?1:2)} ${S.yu}</b>at ${fmt(tc,1)} s`;
+}
+
+function stats(){
+ const S=SYS[key],m=metrics(run),u=S.yu;
+ const it=[['Rise time',m.rise===null?'never':fmt(m.rise,1)+' s'],['Overshoot',fmt(m.os,0)+'%'],['Settling (2%)',m.ts===null?'not settled':fmt(m.ts,1)+' s'],['Steady error',fmt(m.ss,key==='car'?1:2)+' '+u],[m.dip===null?'At motor limit':'Push knocked it off',m.dip===null?fmt(m.sat,0)+'% of time':fmt(m.dip,2)+' '+u]];
+ $('stats').innerHTML=it.map(([a,b])=>`<div><b>${b}</b><span>${a}</span></div>`).join('');
+ $('hint').textContent=hint(m);
+}
+
+function update(){run=sim();draw();drawMachine();stats()}
+
+function buildKnobs(){
+ const S=SYS[key];
+ $('knobs').innerHTML=KN.map(([k,n,d])=>{const r=k==='sp'?[S.spStep,S.spMax,S.spStep]:S.g[k];return`<div class="knob"><label for="k_${k}">${n} <output id="o_${k}">${P[k]}${k==='sp'?' '+S.yu:''}</output></label><input type="range" id="k_${k}" min="${r[0]}" max="${r[1]}" step="${r[2]}" value="${P[k]}"><small>${d}</small></div>`}).join('');
+ KN.forEach(([k])=>$('k_'+k).addEventListener('input',e=>{P[k]=+e.target.value;$('o_'+k).textContent=P[k]+(k==='sp'?' '+S.yu:'');update()}));
+ $('presets').innerHTML=Object.keys(S.presets).map(p=>`<button data-p="${p}">${p}</button>`).join('');
+ $('distLbl').textContent=S.dist.label;
+}
+$('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const[kp,ki,kd]=SYS[key].presets[b.dataset.p];Object.assign(P,{kp,ki,kd});['kp','ki','kd'].forEach(k=>{$('k_'+k).value=P[k];$('o_'+k).textContent=P[k]});update()});
+
+function setSys(k){
+ key=k;const S=SYS[k],p=S.presets['P only'];P={kp:p[0],ki:p[1],kd:p[2],sp:S.sp};tc=S.T;
+ document.querySelectorAll('#sysSeg button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===k));
+ buildKnobs();update();
+}
+$('sysSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(b&&b.dataset.s!==key)setSys(b.dataset.s)});
+['oDist','oNoise','oAw'].forEach(id=>$(id).addEventListener('change',update));
+$('bKeep').addEventListener('click',()=>{ghost={key,y:run.y.slice(),U:run.U.slice()};draw()});
+$('bClear').addEventListener('click',()=>{ghost=null;draw()});
+
+function play(){
+ cancelAnimationFrame(playing);const S=SYS[key],dur=Math.min(8000,S.T*400),t0=performance.now();
+ const f=now=>{tc=Math.min(S.T,(now-t0)/dur*S.T);draw();drawMachine();if(tc<S.T)playing=requestAnimationFrame(f)};playing=requestAnimationFrame(f);
+}
+$('bPlay').addEventListener('click',play);
+const scrub=e=>{if(!G.X)return;const r=ch.getBoundingClientRect();tc=Math.max(0,Math.min(G.T,(e.clientX-r.left-G.L)/(G.W-G.L-G.Rm)*G.T));cancelAnimationFrame(playing);draw();drawMachine()};
+ch.addEventListener('pointerdown',e=>{ch.setPointerCapture(e.pointerId);scrub(e)});
+ch.addEventListener('pointermove',e=>{if(e.buttons)scrub(e)});
+
+const ro=new ResizeObserver(()=>{draw();drawMachine()});ro.observe(ch);ro.observe(mc);
+setSys('drone');
+if(!matchMedia('(prefers-reduced-motion: reduce)').matches)play();
+}
+</script>
+</body>
+</html>
