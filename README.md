@@ -118,3 +118,22 @@ done
 Compare process CPU milliseconds per frame in paced mode, then compare
 throughput and p95 latency in uncapped mode. Each run should decode 877
 frames, track 876, and score 809 labeled frames.
+
+### Dedicated ROCK 5B MPP+RGA deployment
+
+From the project root, deploy the FP16 models, headless player, and annotated
+car1 clip to a separate directory on the board.
+
+```bash
+deploy/rock5b/deploy-mpp-rga.sh radxa@10.0.0.58
+ssh radxa@10.0.0.58
+cd ~/projects/nanotracker_v35_mpp_rga
+deploy/rock5b/run-mpp-rga.sh realtime
+deploy/rock5b/run-mpp-rga.sh uncapped
+```
+
+The launcher selects MPP hardware decoding, the decoder's built-in RGA BGR
+conversion, and RKNN inference. It defaults to the board's existing
+`~/projects/nanotracker/.venv/bin/python`. Set `RADXA_PYTHON` to use a
+different Python 3.11 environment with RKNNLite, NumPy, and OpenCV. The board
+also needs the system PyGObject bindings and Rockchip GStreamer plugin.

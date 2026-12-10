@@ -194,3 +194,37 @@ def test_stabilization_failure_policy(policy) -> None:
     assert tracker.used_estimation == (policy != "use")
     if policy != "use":
         assert base.search_bboxes[-1] == seed
+
+
+def test_loss_timeout_counts_consecutive_prediction_time() -> None:
+    """An accepted update resets the timeout even after several estimates."""
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    base = _FakeTracker(template_similarity=0.4)
+    tracker = StabilizedKalmanTracker(base, loss_timeout=1.0)
+    tracker.init(frame, (10.0, 10.0, 10.0, 10.0))
+
+    tracker.update(frame, dt=0.75)
+    assert not tracker.lost
+
+    base._template_similarity = 0.9
+    tracker.update(frame, dt=0.25)
+    assert not tracker.used_estimation
+
+    base._template_similarity = 0.4
+    tracker.update(frame, dt=0.75)
+    assert not tracker.lost
+    result = tracker.update(frame, dt=0.25)
+    assert result.bbox == tracker.bbox
+    assert tracker.lost
+    with pytest.raises(RuntimeError, match="Target lost"):
+        tracker.update(frame, dt=0.25)
+
+    tracker.init(frame, (10.0, 10.0, 10.0, 10.0))
+    assert not tracker.lost
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf"), float("nan")])
+def test_loss_timeout_rejects_invalid_values(timeout: float) -> None:
+    """A configured timeout must be positive and finite."""
+    with pytest.raises(ValueError, match="loss_timeout"):
+        StabilizedKalmanTracker(_FakeTracker(0.4), loss_timeout=timeout)

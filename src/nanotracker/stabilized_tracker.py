@@ -1,6 +1,7 @@
 """NanoTrack composition with camera stabilization and Kalman motion state."""
 
 from collections.abc import Sequence
+from math import isclose, isfinite
 from time import perf_counter
 from typing import Literal
 
@@ -28,12 +29,19 @@ class StabilizedKalmanTracker:
         template_threshold: float = 0.5,
         stabilization_failure: Literal["skip", "diagnostic", "use"] = "use",
         stabilizer: stabilization.CameraStabilizer | None = None,
+        loss_timeout: float | None = None,
     ) -> None:
         """Compose an existing NanoTrack model with motion compensation."""
         if not np.isfinite(template_threshold) or not -1 <= template_threshold <= 1:
             raise ValueError("template_threshold must be in [-1, 1]")
         if stabilization_failure not in ("skip", "diagnostic", "use"):
             raise ValueError("stabilization_failure must be skip, diagnostic, or use")
+        if loss_timeout is not None and (
+            not isfinite(loss_timeout) or loss_timeout <= 0
+        ):
+            raise ValueError("loss_timeout must be finite and positive")
+        self._loss_timeout = loss_timeout
+        self._unobserved_seconds = 0.0
         self._tracker = tracker
         self.stabilization_failure = stabilization_failure
         self.stabilization_succeeded = False
@@ -54,6 +62,15 @@ class StabilizedKalmanTracker:
     def used_estimation(self) -> bool:
         """Return whether the latest output used prediction without correction."""
         return self._estimation_frames > 0
+
+    @property
+    def lost(self) -> bool:
+        """Return whether consecutive prediction time reached the timeout."""
+        timeout = self._loss_timeout
+        return timeout is not None and (
+            self._unobserved_seconds >= timeout
+            or isclose(self._unobserved_seconds, timeout, rel_tol=1e-12)
+        )
 
     @property
     def low_template_frames(self) -> int:
@@ -85,6 +102,7 @@ class StabilizedKalmanTracker:
         self._last_confirmed_size = stabilized_bbox[2:]
         self._homography = homography
         self._last_update_time = perf_counter()
+        self._unobserved_seconds = 0.0
         self._low_template_frames = 0
         self._search_from_prediction = False
         self._estimation_frames = 0
@@ -93,7 +111,22 @@ class StabilizedKalmanTracker:
     def update(
         self, frame: np.ndarray, *, dt: float | None = None
     ) -> scoring.TrackingResult:
-        """Stabilize, predict, track, gate correction, and return a raw bbox."""
+        """Track one frame and return its raw-frame box and scores.
+
+        Args:
+            frame: Next BGR frame.
+            dt: Seconds since the previous frame. Defaults to wall-clock time.
+
+        Returns:
+            Tracking result for this frame, including the frame that reaches
+            the loss timeout. Check `lost` before submitting another frame.
+
+        Raises:
+            RuntimeError: If the tracker has lost the target or needs init.
+            ValueError: If the frame or elapsed time is invalid.
+        """
+        if self.lost:
+            raise RuntimeError("Target lost. Call init() before tracking again")
         _geometry.validate_frame(frame)
         motion = self._require_kalman()
         now = perf_counter()
@@ -121,7 +154,7 @@ class StabilizedKalmanTracker:
             )
             return scoring.TrackingResult(
                 success=False,
-                bbox=self._estimate_bbox(motion),
+                bbox=self._estimate_bbox(motion, elapsed),
                 score=score,
             )
         if self._search_from_prediction:
@@ -150,9 +183,10 @@ class StabilizedKalmanTracker:
             if self._filter_search_size:
                 self._update_search_size(result.bbox)
             self._estimation_frames = 0
+            self._unobserved_seconds = 0.0
             output_bbox = self._to_raw_bbox(filtered_bbox)
         else:
-            output_bbox = self._estimate_bbox(motion)
+            output_bbox = self._estimate_bbox(motion, elapsed)
         # Keep a valid candidate for reacquisition, even during estimation.
         self._search_from_prediction = not result.success
 
@@ -162,9 +196,12 @@ class StabilizedKalmanTracker:
             score=result.score,
         )
 
-    def _estimate_bbox(self, motion: kalman.OCSortKalmanFilter) -> scoring.BBox:
+    def _estimate_bbox(
+        self, motion: kalman.OCSortKalmanFilter, elapsed: float
+    ) -> scoring.BBox:
         """Retain predicted center motion and freeze size on an unobserved frame."""
         self._estimation_frames += 1
+        self._unobserved_seconds += elapsed
         return self._to_raw_bbox(motion.hold(freeze_size=True))
 
     def _update_search_size(self, bbox: scoring.BBox) -> None:

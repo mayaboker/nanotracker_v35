@@ -31,6 +31,7 @@ def play(
     *,
     inference: NanoTrackInference | None = None,
     video_backend: str = "opencv",
+    loss_timeout: float = 2.0,
 ) -> None:
     """Track every frame from a first-frame xywh box."""
     capture = open_video(video_path, video_backend)
@@ -56,6 +57,7 @@ def play(
             template_threshold=0.5,
             stabilization_failure=stabilization_failure,
             stabilizer=stabilizer,
+            loss_timeout=loss_timeout,
         )
         tracker.init(frame, bbox)
         backend = "RKNN" if isinstance(inference, NanoTrackRKNN) else "ONNX"
@@ -108,7 +110,7 @@ def play(
                 next_frame_at = max(next_frame_at + frame_interval, now)
                 delay_ms = max(1, round(1000 * (next_frame_at - now)))
                 key = cv2.waitKey(delay_ms)
-            if key & 0xFF in (ord("q"), 27):
+            if tracker.lost or key & 0xFF in (ord("q"), 27):
                 break
             ok, frame = capture.read()
             if not ok:
@@ -167,6 +169,12 @@ def main() -> None:
         choices=("opencv", "mpp", "mpp-rga"),
         default="opencv",
     )
+    parser.add_argument(
+        "--loss-timeout",
+        type=float,
+        default=2.0,
+        help="Stop after this many seconds of consecutive estimates (default: 2)",
+    )
     args = parser.parse_args()
     try:
         bbox = (
@@ -194,6 +202,7 @@ def main() -> None:
                 args.playback_speed,
                 inference=inference,
                 video_backend=args.video_backend,
+                loss_timeout=args.loss_timeout,
             )
     except (ImportError, ValueError, RuntimeError) as error:
         parser.error(str(error))
