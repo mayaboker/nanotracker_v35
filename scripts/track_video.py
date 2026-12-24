@@ -181,6 +181,9 @@ class TrackingPlayer:
         self.bounds = (0, 0, 1, 1)
         self.export = None
         self.executor = ThreadPoolExecutor(max_workers=1)
+        self.preview_executor = ThreadPoolExecutor(max_workers=1)
+        self.next_frame = None
+        self.next_result = None
         self.cancel = Event()
         self.written = 0
         self.closing = False
@@ -204,6 +207,8 @@ class TrackingPlayer:
         tk.Label(root, textvariable=self.status, anchor="w").pack(side="bottom", fill="x")
         self.canvas = tk.Canvas(root, background="black", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
+        self.image = tk.PhotoImage(master=root)
+        self.image_item = self.canvas.create_image(0, 0, image=self.image, anchor="nw")
         self.canvas.bind("<Configure>", self.resize)
         self.canvas.bind("<ButtonPress-1>", self.begin_drag)
         self.canvas.bind("<B1-Motion>", self.move_drag)
@@ -240,6 +245,7 @@ class TrackingPlayer:
         if self.capture is not None:
             self.capture.release()
         self.capture, self.source = capture, path
+        self.next_frame = self.next_result = None
         self.frame, self.frame_index, self.eof = frame, 0, False
         self.tracker = self.seed = self.result = self.box = self.drag = None
         self.score = None
@@ -276,36 +282,52 @@ class TrackingPlayer:
             self.pause()
         else:
             self.schedule(time.monotonic() + FRAME_INTERVAL)
+            self.controls()
 
     def schedule(self, deadline: float) -> None:
         delay = max(1, round((deadline - time.monotonic()) * 1000))
         self.timer = self.root.after(delay, self.advance, deadline)
-        self.controls()
+
+    def prepare_next_frame(self) -> None:
+        """Start tracking one decoded frame ahead of the display."""
+        if self.next_frame is None:
+            _, self.next_frame = self.capture.read()
+        if (
+            self.next_frame is not None
+            and self.tracker is not None
+            and self.next_result is None
+        ):
+            self.next_result = self.preview_executor.submit(
+                self.tracker.update, self.next_frame, dt=FRAME_INTERVAL
+            )
 
     def advance(self, deadline: float) -> None:
         """Decode and track one frame, pacing playback without frame skips."""
         self.timer = None
         try:
-            ok, frame = self.capture.read()
-            if not ok:
+            self.prepare_next_frame()
+            if self.next_frame is None:
                 self.eof = True
                 self.status.set("End of video.")
                 self.pause()
                 return
-            self.frame = frame
+            self.frame, self.next_frame = self.next_frame, None
             self.frame_index += 1
             self.box = None
-            if self.tracker is not None:
-                result = self.tracker.update(frame, dt=FRAME_INTERVAL)
+            if self.next_result is not None:
+                future, self.next_result = self.next_result, None
+                result = future.result()
                 self.result = (result.bbox, not self.tracker.used_estimation)
                 self.score = result.score.combined_score
-            self.frame_times.append(time.monotonic())
+            self.prepare_next_frame()
             self.show_frame()
+            self.frame_times.append(time.monotonic())
         except Exception as error:
             self.pause()
             messagebox.showerror("Playback", str(error))
             return
-        self.schedule(max(deadline + FRAME_INTERVAL, time.monotonic()))
+        # Keep the 30 Hz clock through brief overruns without building a backlog.
+        self.schedule(max(deadline + FRAME_INTERVAL, time.monotonic() - FRAME_INTERVAL))
 
     def preview_fps(self) -> float | None:
         """Return measured preview FPS once two frames have advanced."""
@@ -335,18 +357,22 @@ class TrackingPlayer:
             frame = overlay(frame, *self.result)
         height, width = frame.shape[:2]
         canvas_width, canvas_height = self.canvas.winfo_width(), self.canvas.winfo_height()
-        scale = min(canvas_width / width, canvas_height / height)
+        scale = min(
+            canvas_width / width, canvas_height / height, 640 / width, 360 / height
+        )
         size = (max(1, round(width * scale)), max(1, round(height * scale)))
         left, top = (canvas_width - size[0]) // 2, (canvas_height - size[1]) // 2
         self.bounds = (left, top, *size)
-        preview = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        preview = cv2.resize(frame, size, interpolation=cv2.INTER_LINEAR)
         draw_metrics(preview, self.score, self.preview_fps())
         ok, encoded = cv2.imencode(".ppm", preview)
         if not ok:
             raise RuntimeError("Could not render the preview frame.")
-        self.image = tk.PhotoImage(data=encoded.tobytes(), format="PPM")
-        self.canvas.delete("all")
-        self.canvas.create_image(left, top, image=self.image, anchor="nw")
+        if (self.image.width(), self.image.height()) != size:
+            self.image.configure(width=size[0], height=size[1])
+        self.image.configure(data=encoded.tobytes(), format="PPM")
+        self.canvas.coords(self.image_item, left, top)
+        self.canvas.delete("drag")
 
     def select(self) -> None:
         self.pause()
@@ -395,6 +421,7 @@ class TrackingPlayer:
             messagebox.showerror("Start Tracking", str(error))
             return
         self.tracker = tracker
+        self.next_result = None
         self.seed = (self.frame_index, self.box)
         self.result = (self.box, True)
         self.score = None
@@ -461,11 +488,13 @@ class TrackingPlayer:
         if self.capture is not None:
             self.capture.release()
         self.executor.shutdown(wait=False)
+        self.preview_executor.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
 
 def main() -> None:
     """Open the interactive player and its MP4 picker."""
+    cv2.setNumThreads(2)
     root = tk.Tk()
     player = TrackingPlayer(root)
     root.after_idle(player.open)
