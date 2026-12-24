@@ -147,6 +147,10 @@ or start the player from the repository root:
 uv run python scripts/track_video.py
 ```
 
+The player uses camera stabilization, Kalman-guided NanoTrack, and adaptive
+template updates. Preview, tracking, and export run at 30 Hz. Each source frame
+is processed once, so clips recorded at other frame rates change duration.
+
 The player requires a desktop session and Python with Tkinter. Choose an MP4,
 then use **Play** and **Pause** to find the frame where tracking should begin.
 **Stop** returns to the first frame and clears the target. Choose **Select Box**,
@@ -156,3 +160,6 @@ The clip is saved beside the source as `<name>_tracked.mp4`, with a numbered
 suffix if that name already exists.
 
 Use **Save MP4** to export a copy to a destination you choose.
+The video overlay shows the combined tracking score and measured FPS in the
+preview. Saved MP4s show the combined tracking score and the encoded frame
+rate of 30 FPS.

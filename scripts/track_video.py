@@ -1,11 +1,11 @@
 """Play an MP4, select a target, and export the tracked segment."""
 
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event
-import math
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -13,28 +13,28 @@ from tkinter import filedialog, messagebox
 import cv2
 import numpy as np
 
-from nanotracker import NanoTrackORT
+from nanotracker import NanoTrackORT, StabilizedKalmanTracker
 from nanotracker.video import open_video
 
 ROOT = Path(__file__).resolve().parents[1]
+TRACKING_FPS = 30
+FRAME_INTERVAL = 1 / TRACKING_FPS
 Box = tuple[int, int, int, int]
 Seed = tuple[int, Box]
 
 
-def make_tracker() -> NanoTrackORT:
-    """Load the repository models independently of the working directory."""
-    return NanoTrackORT(
-        str(ROOT / "models/nanotrack_backbone_sim.onnx"),
-        str(ROOT / "models/nanotrack_head_sim.onnx"),
+def make_tracker() -> StabilizedKalmanTracker:
+    """Build a fresh stabilized tracker for the selected target."""
+    return StabilizedKalmanTracker(
+        NanoTrackORT(
+            str(ROOT / "models/nanotrack_backbone_sim.onnx"),
+            str(ROOT / "models/nanotrack_head_sim.onnx"),
+            appearance_scoring=True,
+            template_update_mode="adaptive",
+        ),
+        template_threshold=0.5,
+        stabilization_failure="use",
     )
-
-
-def video_fps(capture) -> float:
-    """Read and validate the source frame rate."""
-    fps = capture.get(cv2.CAP_PROP_FPS)
-    if not math.isfinite(fps) or fps <= 0:
-        raise ValueError("The video does not report a valid frame rate.")
-    return fps
 
 
 def selection_box(
@@ -64,6 +64,24 @@ def overlay(frame: np.ndarray, bbox, success: bool) -> np.ndarray:
     return output
 
 
+def draw_metrics(
+    frame: np.ndarray, score: float | None, fps: float | None
+) -> None:
+    """Draw the tracking score and frame rate inside the video image."""
+    score_text = "--" if score is None else f"{score:.3f}"
+    fps_text = "--" if fps is None else f"{fps:.1f}"
+    label = f"Score {score_text}  |  FPS {fps_text}"
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    height, width = frame.shape[:2]
+    (text_width, text_height), _ = cv2.getTextSize(label, font, 0.6, 1)
+    scale = 0.6 * min(
+        1, max(1, width - 12) / text_width, max(1, height - 12) / text_height
+    )
+    origin = (6, max(1, height - 8))
+    cv2.putText(frame, label, origin, font, scale, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(frame, label, origin, font, scale, (255, 255, 255), 1, cv2.LINE_AA)
+
+
 def export_video(
     source: Path,
     destination: Path,
@@ -80,7 +98,6 @@ def export_video(
     writer = None
     temporary = None
     try:
-        fps = video_fps(capture)
         start, bbox = seed
         tracker = make_tracker()
         written = 0
@@ -97,13 +114,15 @@ def export_video(
         # MPEG-4 encoding requires even dimensions. Pad odd edges instead of cropping.
         writer = cv2.VideoWriter(
             str(temporary), cv2.VideoWriter_fourcc(*"mp4v"),
-            fps, (width + width % 2, height + height % 2),
+            TRACKING_FPS, (width + width % 2, height + height % 2),
         )
         if not writer.isOpened():
             raise RuntimeError("Could not open the MP4 encoder.")
         success = True
+        score = None
         while not cancel.is_set():
             rendered = overlay(frame, bbox, success)
+            draw_metrics(rendered, score, TRACKING_FPS)
             if height % 2 or width % 2:
                 rendered = cv2.copyMakeBorder(
                     rendered, 0, height % 2, 0, width % 2, cv2.BORDER_REPLICATE,
@@ -116,8 +135,9 @@ def export_video(
                 break
             if frame.shape[:2] != (height, width):
                 raise RuntimeError("Video dimensions changed during export.")
-            result = tracker.update(frame, dt=1 / fps)
-            bbox, success = result.bbox, result.success
+            result = tracker.update(frame, dt=FRAME_INTERVAL)
+            bbox, success = result.bbox, not tracker.used_estimation
+            score = result.score.combined_score
         writer.release()
         if cancel.is_set():
             return False
@@ -148,12 +168,13 @@ class TrackingPlayer:
         self.capture = None
         self.frame = None
         self.frame_index = 0
-        self.fps = 0.0
         self.eof = False
         self.timer = None
         self.tracker = None
         self.seed = None
         self.result = None
+        self.frame_times: deque[float] = deque(maxlen=13)
+        self.score = None
         self.box = None
         self.selecting = False
         self.drag = None
@@ -163,7 +184,7 @@ class TrackingPlayer:
         self.cancel = Event()
         self.written = 0
         self.closing = False
-        root.title("NanoTrack MP4 Player")
+        root.title("Stabilized NanoTrack Kalman MP4 Player")
         root.geometry("1000x650")
         controls = tk.Frame(root)
         controls.pack(fill="x")
@@ -210,7 +231,6 @@ class TrackingPlayer:
         """Replace the clip only after successfully decoding its first frame."""
         capture = open_video(path)
         try:
-            fps = video_fps(capture)
             ok, frame = capture.read()
             if not ok:
                 raise RuntimeError("Could not read the first frame.")
@@ -219,9 +239,11 @@ class TrackingPlayer:
             raise
         if self.capture is not None:
             self.capture.release()
-        self.capture, self.source, self.fps = capture, path, fps
+        self.capture, self.source = capture, path
         self.frame, self.frame_index, self.eof = frame, 0, False
         self.tracker = self.seed = self.result = self.box = self.drag = None
+        self.score = None
+        self.frame_times.clear()
         self.selecting = False
         self.show_frame()
         self.controls()
@@ -246,13 +268,14 @@ class TrackingPlayer:
         if self.timer is not None:
             self.root.after_cancel(self.timer)
             self.timer = None
+        self.frame_times.clear()
         self.controls()
 
     def toggle(self) -> None:
         if self.timer is not None:
             self.pause()
         else:
-            self.schedule(time.monotonic() + 1 / self.fps)
+            self.schedule(time.monotonic() + FRAME_INTERVAL)
 
     def schedule(self, deadline: float) -> None:
         delay = max(1, round((deadline - time.monotonic()) * 1000))
@@ -267,20 +290,30 @@ class TrackingPlayer:
             if not ok:
                 self.eof = True
                 self.status.set("End of video.")
-                self.controls()
+                self.pause()
                 return
             self.frame = frame
             self.frame_index += 1
             self.box = None
             if self.tracker is not None:
-                result = self.tracker.update(frame, dt=1 / self.fps)
-                self.result = (result.bbox, result.success)
+                result = self.tracker.update(frame, dt=FRAME_INTERVAL)
+                self.result = (result.bbox, not self.tracker.used_estimation)
+                self.score = result.score.combined_score
+            self.frame_times.append(time.monotonic())
             self.show_frame()
         except Exception as error:
-            self.controls()
+            self.pause()
             messagebox.showerror("Playback", str(error))
             return
-        self.schedule(max(deadline + 1 / self.fps, time.monotonic()))
+        self.schedule(max(deadline + FRAME_INTERVAL, time.monotonic()))
+
+    def preview_fps(self) -> float | None:
+        """Return measured preview FPS once two frames have advanced."""
+        if len(self.frame_times) > 1:
+            elapsed = self.frame_times[-1] - self.frame_times[0]
+            if elapsed > 0:
+                return (len(self.frame_times) - 1) / elapsed
+        return None
 
     def resize(self, _event) -> None:
         if self.frame is not None:
@@ -289,7 +322,7 @@ class TrackingPlayer:
 
     def show_frame(self) -> None:
         self.draw()
-        seconds = self.frame_index / self.fps
+        seconds = self.frame_index * FRAME_INTERVAL
         if self.export is not None:
             return
         self.status.set(f"{self.source.name}   ·   Frame {self.frame_index + 1}   ·   {seconds:.2f} s")
@@ -307,6 +340,7 @@ class TrackingPlayer:
         left, top = (canvas_width - size[0]) // 2, (canvas_height - size[1]) // 2
         self.bounds = (left, top, *size)
         preview = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        draw_metrics(preview, self.score, self.preview_fps())
         ok, encoded = cv2.imencode(".ppm", preview)
         if not ok:
             raise RuntimeError("Could not render the preview frame.")
@@ -355,7 +389,7 @@ class TrackingPlayer:
     def start(self) -> None:
         self.pause()
         try:
-            tracker = self.tracker.new_target() if self.tracker is not None else make_tracker()
+            tracker = make_tracker()
             tracker.init(self.frame, self.box)
         except Exception as error:
             messagebox.showerror("Start Tracking", str(error))
@@ -363,6 +397,7 @@ class TrackingPlayer:
         self.tracker = tracker
         self.seed = (self.frame_index, self.box)
         self.result = (self.box, True)
+        self.score = None
         self.box = None
         self.show_frame()
         if not self.eof:

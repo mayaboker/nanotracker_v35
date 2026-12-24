@@ -22,15 +22,19 @@ def test_export_starts_at_seed_and_updates_on_next_frame(tmp_path, monkeypatch):
     export = player["export_video"]
     source = tmp_path / "source.mp4"
     destination = tmp_path / "tracked.mp4"
-    writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"mp4v"), 10, (64, 48))
+    writer = cv2.VideoWriter(
+        str(source), cv2.VideoWriter_fourcc(*"mp4v"), 10, (240, 48)
+    )
     assert writer.isOpened()
     for level in (30, 80, 130, 180):
-        writer.write(np.full((48, 64, 3), level, dtype=np.uint8))
+        writer.write(np.full((48, 240, 3), level, dtype=np.uint8))
     writer.release()
 
     calls = []
 
     class Tracker:
+        used_estimation = False
+
         def init(self, frame, bbox):
             calls.append(("init", int(frame[0, 0, 0])))
 
@@ -38,8 +42,11 @@ def test_export_starts_at_seed_and_updates_on_next_frame(tmp_path, monkeypatch):
             from types import SimpleNamespace
 
             calls.append(("update", int(frame[0, 0, 0])))
-            assert dt == 0.1
-            return SimpleNamespace(bbox=(10, 10, 20, 20), success=True)
+            assert dt == 1 / 30
+            return SimpleNamespace(
+                bbox=(10, 10, 20, 20),
+                score=SimpleNamespace(combined_score=0.8),
+            )
 
     monkeypatch.setitem(export.__globals__, "make_tracker", Tracker)
     progress = []
@@ -51,12 +58,13 @@ def test_export_starts_at_seed_and_updates_on_next_frame(tmp_path, monkeypatch):
 
     capture = cv2.VideoCapture(str(destination))
     try:
-        assert capture.get(cv2.CAP_PROP_FPS) == 10
+        assert capture.get(cv2.CAP_PROP_FPS) == 30
         for level in (130, 180):
             ok, frame = capture.read()
             assert ok
             assert abs(int(frame[0, 0, 0]) - level) < 15
             assert int(frame[10, 15, 1]) > 200
+            assert frame[34:44, :, :].max() > 210
         assert not capture.read()[0]
     finally:
         capture.release()

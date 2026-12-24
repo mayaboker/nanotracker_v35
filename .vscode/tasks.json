@@ -11,7 +11,10 @@
       "command": "uv",
       "args": ["run", "python", "scripts/track_video.py"],
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "OPENBLAS_NUM_THREADS": "1"
+        }
       },
       "problemMatcher": []
     },
