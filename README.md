@@ -137,3 +137,22 @@ conversion, and RKNN inference. It defaults to the board's existing
 `~/projects/nanotracker/.venv/bin/python`. Set `RADXA_PYTHON` to use a
 different Python 3.11 environment with RKNNLite, NumPy, and OpenCV. The board
 also needs the system PyGObject bindings and Rockchip GStreamer plugin.
+
+## Track an MP4 interactively
+
+Run **Track an MP4 interactively** from VS Code's **Tasks: Run Task** menu,
+or start the player from the repository root:
+
+```sh
+uv run python scripts/track_video.py
+```
+
+The player requires a desktop session and Python with Tkinter. Choose an MP4,
+then use **Play** and **Pause** to find the frame where tracking should begin.
+**Stop** returns to the first frame and clears the target. Choose **Select Box**,
+and drag around the target. Releasing the box starts tracking and automatically
+exports a silent clip from the selected frame through the end of the source.
+The clip is saved beside the source as `<name>_tracked.mp4`, with a numbered
+suffix if that name already exists.
+
+Use **Save MP4** to export a copy to a destination you choose.

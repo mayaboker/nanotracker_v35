@@ -2,6 +2,20 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Track an MP4 interactively",
+      "icon": {
+        "id": "database",
+        "color": "terminal.ansiGreen"
+      },
+      "type": "process",
+      "command": "uv",
+      "args": ["run", "python", "scripts/track_video.py"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Render car1 annotations",
       "type": "process",
       "command": "uv",
