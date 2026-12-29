@@ -10,7 +10,7 @@ from nanotracker import tracker as nano_tracker
 
 
 class StabilizedKalmanTracker:
-    """Run NanoTrack on raw frames and compensate camera motion in Kalman.
+    """Search from the camera-corrected posterior and fuse visual measurements.
 
     Kalman correction requires raw template cosine similarity to reach
     ``template_threshold``. Reacquisition also requires a plausible box size.
@@ -18,7 +18,7 @@ class StabilizedKalmanTracker:
     """
 
     _REACQUISITION_SIZE_RATIO = 1.75
-    _EXTENDED_LOSS_FRAMES = 15
+    _SCORE_FLOOR = 0.05
 
     def __init__(
         self,
@@ -28,19 +28,19 @@ class StabilizedKalmanTracker:
         stabilizer: stabilization.CameraStabilizer | None = None,
     ) -> None:
         """Compose an existing NanoTrack model with motion compensation."""
-        if not np.isfinite(template_threshold) or not -1 <= template_threshold <= 1:
+        if (
+            not np.isfinite(template_threshold)
+            or not -1 <= template_threshold <= 1
+        ):
             raise ValueError("template_threshold must be in [-1, 1]")
         self._tracker = tracker
         self.template_threshold = float(template_threshold)
         self._stabilizer = stabilizer or stabilization.CameraStabilizer()
         self._kalman: kalman.OCSortKalmanFilter | None = None
-        self._homography = np.eye(3, dtype=np.float64)
         self._last_update_time: float | None = None
         self._low_template_frames = 0
-        self._search_from_prediction = False
         self._last_confirmed_size = (0.0, 0.0)
         self._estimation_frames = 0
-        self._filter_search_size = False
 
     @property
     def used_estimation(self) -> bool:
@@ -57,7 +57,7 @@ class StabilizedKalmanTracker:
         """Return the current Kalman bbox in raw-frame coordinates."""
         if self._kalman is None:
             raise RuntimeError("Call init() before using the tracker")
-        return self._to_raw_bbox(self._kalman_bbox())
+        return self._kalman.bbox
 
     @property
     def last_score(self) -> scoring.TrackingScore:
@@ -67,17 +67,14 @@ class StabilizedKalmanTracker:
     def init(self, frame: np.ndarray, bbox: Sequence[float]) -> None:
         """Initialize stabilization, NanoTrack, and the Kalman state."""
         _geometry.validate_frame(frame)
-        homography, _ = self._stabilizer.update_transform(frame)
-        stabilized_bbox = _transform_center(bbox, homography)
+        self._stabilizer.reset()
+        self._stabilizer.update_frame_motion(frame)
         self._tracker.init(frame, bbox)
-        self._kalman = kalman.OCSortKalmanFilter(stabilized_bbox)
-        self._last_confirmed_size = stabilized_bbox[2:]
-        self._homography = homography
+        self._kalman = kalman.OCSortKalmanFilter(bbox)
+        self._last_confirmed_size = self._kalman.bbox[2:]
         self._last_update_time = perf_counter()
         self._low_template_frames = 0
-        self._search_from_prediction = False
         self._estimation_frames = 0
-        self._filter_search_size = False
 
     def update(
         self, frame: np.ndarray, *, dt: float | None = None
@@ -91,60 +88,56 @@ class StabilizedKalmanTracker:
             raise ValueError("dt must be finite and >= 0")
         self._last_update_time = now
 
-        self._homography, _ = self._stabilizer.update_transform(frame)
-        prediction = motion.predict()
-        if self._search_from_prediction:
-            self._tracker._set_bbox(self._to_raw_bbox(prediction))
-        result = self._tracker.update(frame, dt=elapsed)
-
-        template_score = result.score.template_similarity
-        if template_score is None or template_score < self.template_threshold:
-            self._low_template_frames += 1
-        else:
-            self._low_template_frames = 0
-        can_correct = (
-            result.success
-            and template_score is not None
-            and template_score >= self.template_threshold
-        )
-        reacquiring = self.used_estimation
-        if reacquiring:
-            can_correct = can_correct and self._has_plausible_size(result.bbox)
-        if can_correct:
-            measurement = _transform_center(result.bbox, self._homography)
-            filtered_bbox = motion.correct(measurement, reset_size=reacquiring)
-            self._last_confirmed_size = filtered_bbox[2:]
-            if self._estimation_frames >= self._EXTENDED_LOSS_FRAMES:
-                self._filter_search_size = True
-            if self._filter_search_size:
-                self._update_search_size(result.bbox)
-            self._estimation_frames = 0
-            output_bbox = self._to_raw_bbox(filtered_bbox)
-        else:
-            filtered_bbox = motion.hold(freeze_size=True)
-            output_bbox = self._to_raw_bbox(filtered_bbox)
-            self._estimation_frames += 1
-        # Keep a valid candidate for reacquisition, even during estimation.
-        self._search_from_prediction = not result.success
-
+        self._prepare_search(frame, motion)
+        visual = self._tracker.update(frame, dt=elapsed)
+        filtered_bbox = self._update_motion(motion, visual)
         return scoring.TrackingResult(
-            success=result.success,
-            bbox=output_bbox,
-            score=result.score,
+            success=visual.success, bbox=filtered_bbox, score=visual.score
         )
 
-    def _update_search_size(self, bbox: scoring.BBox) -> None:
-        """Use the filtered size for the next crop around NanoTrack's center."""
-        x, y, width, height = bbox
-        filtered_width, filtered_height = self._last_confirmed_size
-        self._tracker._set_bbox(
-            (
-                x + (width - filtered_width) / 2,
-                y + (height - filtered_height) / 2,
-                filtered_width,
-                filtered_height,
-            )
+    def _prepare_search(
+        self, frame: np.ndarray, motion: kalman.OCSortKalmanFilter
+    ) -> None:
+        """Center the raw search on the camera-corrected previous posterior."""
+        transform, estimated = self._stabilizer.update_frame_motion(
+            frame, motion.bbox
         )
+        anchor = (
+            motion.transform_position(transform) if estimated else motion.bbox
+        )
+        self._tracker._set_bbox(anchor)
+        motion.predict()
+
+    def _update_motion(
+        self, motion: kalman.OCSortKalmanFilter, visual: scoring.TrackingResult
+    ) -> scoring.BBox:
+        """Gate visual measurements, then scale their noise by reliability."""
+        similarity = visual.score.template_similarity
+        template_ok = (
+            similarity is not None and similarity >= self.template_threshold
+        )
+        self._low_template_frames = (
+            0 if template_ok else self._low_template_frames + 1
+        )
+        if (
+            not visual.success
+            or not template_ok
+            or (
+                self.used_estimation
+                and not self._has_plausible_size(visual.bbox)
+            )
+        ):
+            self._estimation_frames += 1
+            return motion.hold(freeze_size=True)
+
+        filtered = motion.correct(
+            visual.bbox,
+            measurement_noise_multiplier=1
+            / max(visual.score.combined_score, self._SCORE_FLOOR),
+        )
+        self._last_confirmed_size = filtered[2:]
+        self._estimation_frames = 0
+        return filtered
 
     def _has_plausible_size(self, bbox: scoring.BBox) -> bool:
         """Check each candidate dimension against the last confirmed box."""
@@ -154,27 +147,7 @@ class StabilizedKalmanTracker:
             for candidate, confirmed in zip(bbox[2:], self._last_confirmed_size)
         )
 
-    def _kalman_bbox(self) -> scoring.BBox:
-        return self._require_kalman().bbox
-
-    def _to_raw_bbox(self, bbox: scoring.BBox) -> scoring.BBox:
-        return _transform_center(bbox, np.linalg.inv(self._homography))
-
     def _require_kalman(self) -> kalman.OCSortKalmanFilter:
         if self._kalman is None:
             raise RuntimeError("Call init() before using the tracker")
         return self._kalman
-
-
-def _transform_center(
-    bbox: Sequence[float], homography: np.ndarray
-) -> scoring.BBox:
-    """Map a box center while retaining its raw-frame width and height."""
-    x, y, width, height = map(float, bbox)
-    center = homography @ (x + width / 2, y + height / 2, 1.0)
-    return (
-        float(center[0] / center[2] - width / 2),
-        float(center[1] / center[2] - height / 2),
-        width,
-        height,
-    )

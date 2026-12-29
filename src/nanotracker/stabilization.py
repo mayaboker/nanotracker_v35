@@ -28,7 +28,9 @@ class CameraStabilizer:
         if not 0 < quality_level <= 1:
             raise ValueError("quality_level must be in (0, 1]")
         if min_distance <= 0 or ransac_threshold <= 0:
-            raise ValueError("min_distance and ransac_threshold must be positive")
+            raise ValueError(
+                "min_distance and ransac_threshold must be positive"
+            )
         if min_inliers < 4:
             raise ValueError("min_inliers must be >= 4")
         self._max_corners = max_corners
@@ -36,6 +38,10 @@ class CameraStabilizer:
         self._min_distance = min_distance * self._ESTIMATION_SCALE
         self._ransac_threshold = ransac_threshold * self._ESTIMATION_SCALE
         self._min_inliers = min_inliers
+        self.reset()
+
+    def reset(self) -> None:
+        """Start a fresh camera reference on the next frame."""
         self._previous_gray: np.ndarray | None = None
         self._current_to_reference = np.eye(3, dtype=np.float64)
         self._frame_shape: tuple[int, ...] | None = None
@@ -69,6 +75,17 @@ class CameraStabilizer:
         The transform maps the current frame to the first frame. The flag is
         false on initialization or when the previous transform is reused.
         """
+        _, estimated = self.update_frame_motion(frame)
+        return self._current_to_reference.copy(), estimated
+
+    def update_frame_motion(
+        self, frame: np.ndarray, previous_bbox: BBox | None = None
+    ) -> tuple[np.ndarray, bool]:
+        """Return previous-to-current motion in full-resolution pixels.
+
+        Exclude the previous target from background features. A missing or
+        unreliable estimate advances the frame history with an identity step.
+        """
         self._validate_frame(frame)
         if self._frame_shape is not None and frame.shape != self._frame_shape:
             raise ValueError("all frames must have the same shape")
@@ -80,22 +97,48 @@ class CameraStabilizer:
             interpolation=cv2.INTER_AREA,
         )
         gray = cv2.cvtColor(reduced, cv2.COLOR_BGR2GRAY)
-        if self._previous_gray is None:
-            self._previous_gray = gray
-            self._frame_shape = frame.shape
-            return self._current_to_reference.copy(), False
-
-        homography = self._estimate_previous_to_current(gray)
-        estimated = homography is not None
-        if estimated:
-            # Convert translation back to source pixels. Uniform downsampling
-            # leaves the rotation unchanged.
-            homography[:2, 2] /= self._ESTIMATION_SCALE
-            self._current_to_reference = (
-                self._current_to_reference @ np.linalg.inv(homography)
-            )
+        previous = self._previous_gray
         self._previous_gray = gray
-        return self._current_to_reference.copy(), estimated
+        self._frame_shape = frame.shape
+        if previous is None:
+            return np.eye(3), False
+
+        # OpenCV resizes about pixel centers.
+        scale = self._ESTIMATION_SCALE
+        offset = (scale - 1) / 2
+        reduction = np.array(
+            [[scale, 0, offset], [0, scale, offset], [0, 0, 1]]
+        )
+        mask = np.full(gray.shape, 255, dtype=np.uint8)
+        if previous_bbox is not None:
+            x, y, width, height = previous_bbox
+            left, top = np.floor(np.array([x, y]) * scale + offset).astype(int)
+            right, bottom = np.ceil(
+                np.array([x + width, y + height]) * scale + offset
+            ).astype(int)
+            mask[
+                max(0, top) : max(0, bottom + 1),
+                max(0, left) : max(0, right + 1),
+            ] = 0
+
+        reduced_motion = self._estimate_previous_to_current(
+            previous, gray, mask
+        )
+        if reduced_motion is None:
+            return np.eye(3), False
+        motion = np.linalg.solve(reduction, reduced_motion @ reduction)
+        height, width = frame.shape[:2]
+        bounds = [[0, 0], [width, 0], [width, height], [0, height]]
+        if previous_bbox is not None:
+            x, y, w, h = previous_bbox
+            bounds.append([x + w / 2, y + h / 2])
+        # A denominator crossing zero puts a projective horizon in the image.
+        denominators = np.asarray(bounds) @ motion[2, :2] + motion[2, 2]
+        if denominators.min() <= 1e-6 or np.linalg.cond(motion) > 1e10:
+            return np.eye(3), False
+        accumulated = self._current_to_reference @ np.linalg.inv(motion)
+        self._current_to_reference = accumulated / np.max(np.abs(accumulated))
+        return motion, True
 
     @staticmethod
     def transform_bbox(bbox: Sequence[float], homography: np.ndarray) -> BBox:
@@ -110,7 +153,14 @@ class CameraStabilizer:
         if width <= 0 or height <= 0:
             raise ValueError("bbox width and height must be positive")
         corners = np.array(
-            [[[x, y], [x + width, y], [x + width, y + height], [x, y + height]]],
+            [
+                [
+                    [x, y],
+                    [x + width, y],
+                    [x + width, y + height],
+                    [x, y + height],
+                ]
+            ],
             dtype=np.float64,
         )
         transformed = cv2.perspectiveTransform(corners, matrix)[0]
@@ -118,51 +168,73 @@ class CameraStabilizer:
         right, bottom = transformed.max(axis=0)
         return float(left), float(top), float(right - left), float(bottom - top)
 
-    def _estimate_previous_to_current(
-        self, current_gray: np.ndarray
+    def _background_corners(
+        self, previous: np.ndarray, mask: np.ndarray
     ) -> np.ndarray | None:
-        points = cv2.goodFeaturesToTrack(
-            self._previous_gray,
-            maxCorners=self._max_corners,
-            qualityLevel=self._quality_level,
-            minDistance=self._min_distance,
-        )
-        if points is None or len(points) < 4:
+        height, width = previous.shape
+        # Give each quadrant a feature budget so one textured object cannot
+        # consume every corner before robust fitting.
+        groups = []
+        for index in range(4):
+            row, col = divmod(index, 2)
+            y, bottom = row * height // 2, (row + 1) * height // 2
+            x, right = col * width // 2, (col + 1) * width // 2
+            points = cv2.goodFeaturesToTrack(
+                previous[y:bottom, x:right],
+                maxCorners=(self._max_corners + 3 - index) // 4,
+                qualityLevel=self._quality_level,
+                minDistance=self._min_distance,
+                mask=mask[y:bottom, x:right],
+            )
+            if points is not None:
+                groups.append(points + np.array([x, y], dtype=np.float32))
+        if not groups:
+            return None
+        return np.concatenate(groups)
+
+    def _estimate_previous_to_current(
+        self, previous: np.ndarray, current: np.ndarray, mask: np.ndarray
+    ) -> np.ndarray | None:
+        points = self._background_corners(previous, mask)
+        if points is None:
             return None
         tracked, status, _ = cv2.calcOpticalFlowPyrLK(
-            self._previous_gray, current_gray, points, None
+            previous, current, points, None
         )
         if tracked is None or status is None:
             return None
-        valid = status.ravel().astype(bool)
-        previous_points = points[valid]
-        current_points = tracked[valid]
-        if len(previous_points) < 4:
-            return None
-        affine, inliers = cv2.estimateAffinePartial2D(
-            previous_points,
-            current_points,
-            method=cv2.RANSAC,
-            ransacReprojThreshold=self._ransac_threshold,
+        # Remove inconsistent matches before fitting a global motion model.
+        back, reverse_status, _ = cv2.calcOpticalFlowPyrLK(
+            current, previous, tracked, None
         )
-        if (
-            affine is None
-            or inliers is None
-            or int(inliers.sum()) < self._min_inliers
-        ):
+        if back is None or reverse_status is None:
             return None
-        if not np.isfinite(affine).all():
+        round_trip_error = np.linalg.norm(
+            (back - points).reshape(-1, 2), axis=1
+        )
+        valid = (
+            status.ravel().astype(bool)
+            & reverse_status.ravel().astype(bool)
+            & (round_trip_error <= self._ransac_threshold)
+        )
+        source = points[valid].reshape(-1, 2)
+        destination = tracked[valid].reshape(-1, 2)
+        if len(source) < self._min_inliers:
             return None
-        # Keep camera compensation rigid so accumulated scale cannot drift.
-        rotation, _, rotation_transpose = np.linalg.svd(affine[:, :2])
-        rigid = rotation @ rotation_transpose
-        if np.linalg.det(rigid) < 0:
-            rotation[:, -1] *= -1
-            rigid = rotation @ rotation_transpose
-        homography = np.eye(3, dtype=np.float64)
-        homography[:2, :2] = rigid
-        homography[:2, 2] = affine[:, 2]
-        return homography
+        matrix, inliers = cv2.findHomography(
+            source, destination, cv2.RANSAC, self._ransac_threshold
+        )
+        if matrix is None or inliers is None or not np.isfinite(matrix).all():
+            return None
+        support = source[inliers.ravel().astype(bool)]
+        if len(support) < self._min_inliers or 2 * len(support) < len(source):
+            return None
+        height, width = previous.shape
+        quadrants = (support[:, 0] >= width / 2).astype(int)
+        quadrants += 2 * (support[:, 1] >= height / 2)
+        if np.unique(quadrants).size < 3:
+            return None
+        return matrix
 
     @staticmethod
     def _validate_frame(frame: np.ndarray) -> None:

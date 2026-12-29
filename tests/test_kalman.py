@@ -144,3 +144,19 @@ def test_freezing_size_keeps_center_motion_and_stops_area_growth() -> None:
         (predicted[0] + predicted[2] / 2, predicted[1] + predicted[3] / 2),
     )
     np.testing.assert_allclose(kalman.predict()[2:], confirmed[2:])
+
+
+def test_camera_motion_preserves_velocities_and_transports_uncertainty() -> None:
+    motion = OCSortKalmanFilter((20, 10, 18, 9))
+    motion.predict()
+    motion.correct((25, 12, 18, 9))
+    before = motion.state
+    covariance = motion._covariance.copy()
+    # A quarter turn with translation has this exact positional Jacobian.
+    matrix = np.array([[0, -1, 80], [1, 0, 0], [0, 0, 1]])
+    motion.transform_position(matrix)
+    np.testing.assert_allclose(motion.state[:2], [80 - before[1], before[0]])
+    np.testing.assert_allclose(motion.state[2:], before[2:])
+    jacobian = np.eye(7)
+    jacobian[:2, :2] = matrix[:2, :2]
+    np.testing.assert_allclose(motion._covariance, jacobian @ covariance @ jacobian.T)

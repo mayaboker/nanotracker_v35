@@ -58,6 +58,24 @@ class OCSortKalmanFilter:
         """Return the current state converted to an ``xywh`` bbox."""
         return self._state_to_bbox()
 
+    def transform_position(self, homography: np.ndarray) -> BBox:
+        """Move the posterior center and its covariance into the next frame."""
+        matrix = np.asarray(homography, dtype=np.float64)
+        if matrix.shape != (3, 3) or not np.isfinite(matrix).all():
+            raise ValueError("homography must be a finite 3x3 matrix")
+        cx, cy = self._state[:2, 0]
+        point = matrix @ [cx, cy, 1.0]
+        if abs(point[2]) < self._EPSILON:
+            raise ValueError("homography maps the center to infinity")
+        center = point[:2] / point[2]
+        jacobian = np.eye(self._STATE_SIZE)
+        jacobian[:2, :2] = (
+            matrix[:2, :2] - np.outer(center, matrix[2, :2])
+        ) / point[2]
+        self._covariance = jacobian @ self._covariance @ jacobian.T
+        self._state[:2, 0] = center
+        return self.bbox
+
     def predict(self) -> BBox:
         """Advance one frame and return the predicted ``xywh`` box."""
         self._state_before_predict = self._state.copy()
@@ -87,11 +105,20 @@ class OCSortKalmanFilter:
         *,
         max_size_ratio: float = 1.25,
         reset_size: bool = False,
+        measurement_noise_multiplier: float = 1.0,
     ) -> BBox:
         """Apply one valid ``xywh`` measurement and return the filtered box."""
         measurement = self._bbox_to_measurement(measurement_bbox)
         if not np.isfinite(max_size_ratio) or max_size_ratio < 1:
             raise ValueError("max_size_ratio must be finite and >= 1")
+        if (
+            not np.isfinite(measurement_noise_multiplier)
+            or measurement_noise_multiplier <= 0
+        ):
+            raise ValueError(
+                "measurement_noise_multiplier must be finite and positive"
+            )
+        noise = self._measurement_noise * measurement_noise_multiplier
         observed_size = measurement[2:4].copy()
         for index in (2, 3):
             current = self._state[index, 0]
@@ -104,7 +131,7 @@ class OCSortKalmanFilter:
             self._measurement_matrix
             @ self._covariance
             @ self._measurement_matrix.T
-            + self._measurement_noise
+            + noise
         )
         gain = np.linalg.solve(
             system_covariance,

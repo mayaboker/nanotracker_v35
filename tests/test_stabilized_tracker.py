@@ -2,13 +2,21 @@
 
 import numpy as np
 
-from nanotracker import StabilizedKalmanTracker, TrackingResult, TrackingScore
+from nanotracker import (
+    CameraStabilizer,
+    StabilizedKalmanTracker,
+    TrackingResult,
+    TrackingScore,
+)
 
 
 class _FakeTracker:
-    def __init__(self, template_similarity: float, success: bool = True) -> None:
+    def __init__(
+        self, template_similarity: float, success: bool = True
+    ) -> None:
         self._template_similarity = template_similarity
         self._success = success
+        self.combined_score = 0.85
         self.search_bboxes = []
         self.candidate_bbox = (20.0, 20.0, 10.0, 10.0)
 
@@ -24,8 +32,8 @@ class _FakeTracker:
             classifier_confidence=0.9,
             reference_similarity=0.8,
             template_similarity=self._template_similarity,
-            combined_score=0.85,
-            accepted=True,
+            combined_score=self.combined_score,
+            accepted=self._success,
             template_updated=False,
         )
         return TrackingResult(
@@ -47,7 +55,9 @@ def test_low_template_score_switches_to_kalman_output() -> None:
     assert result.bbox == (10.0, 10.0, 10.0, 10.0)
     assert tracker.used_estimation is True
     assert tracker.low_template_frames == 1
-    assert not base.search_bboxes
+    assert base.search_bboxes == [base.initial_bbox]
+    tracker.update(frame, dt=1.0)
+    np.testing.assert_allclose(base.search_bboxes[-1], result.bbox)
 
 
 def test_good_template_score_corrects_and_sets_next_capture_area() -> None:
@@ -61,11 +71,13 @@ def test_good_template_score_corrects_and_sets_next_capture_area() -> None:
 
     assert result.bbox[0] > 10.0
     assert tracker.used_estimation is False
-    assert not base.search_bboxes
+    assert base.search_bboxes == [base.initial_bbox]
+    tracker.update(frame, dt=1.0)
+    np.testing.assert_allclose(base.search_bboxes[-1], result.bbox)
 
 
-def test_failed_result_uses_prediction_for_next_capture_area() -> None:
-    """A failed NanoTrack result switches the next search to prediction."""
+def test_failed_result_keeps_filtered_output_as_next_anchor() -> None:
+    """A failed visual measurement retains the posterior as the next anchor."""
     frame = np.zeros((64, 64, 3), dtype=np.uint8)
     base = _FakeTracker(template_similarity=0.9, success=False)
     tracker = StabilizedKalmanTracker(base)
@@ -78,26 +90,24 @@ def test_failed_result_uses_prediction_for_next_capture_area() -> None:
     assert base.search_bboxes[-1] == result.bbox
 
 
-class _RotatingStabilizer:
-    def update_transform(self, _frame):
-        angle = np.pi / 4
-        cosine, sine = np.cos(angle), np.sin(angle)
-        return np.array([[cosine, -sine, 0], [sine, cosine, 0], [0, 0, 1]]), True
+class _TranslatingStabilizer(CameraStabilizer):
+    def update_frame_motion(self, frame, previous_bbox=None):
+        return np.array([[1, 0, 7], [0, 1, -2], [0, 0, 1]]), True
 
 
-def test_stabilization_preserves_box_dimensions() -> None:
-    """A camera rotation changes the tracked center coordinates only."""
+def test_camera_step_moves_search_and_prediction_once_per_frame() -> None:
     frame = np.zeros((64, 64, 3), dtype=np.uint8)
-    base = _FakeTracker(template_similarity=0.9)
-    base.candidate_bbox = (10.0, 10.0, 12.0, 24.0)
-    tracker = StabilizedKalmanTracker(base, stabilizer=_RotatingStabilizer())
-    tracker.init(frame, base.candidate_bbox)
+    base = _FakeTracker(template_similarity=0.0)
+    tracker = StabilizedKalmanTracker(base, stabilizer=_TranslatingStabilizer())
+    tracker.init(frame, (10, 10, 12, 24))
 
-    result = tracker.update(frame, dt=1.0)
-    np.testing.assert_allclose(result.bbox, base.candidate_bbox)
+    for expected in [(17, 8, 12, 24), (24, 6, 12, 24)]:
+        result = tracker.update(frame)
+        np.testing.assert_allclose(base.search_bboxes[-1], expected)
+        np.testing.assert_allclose(result.bbox, expected)
 
 
-def test_reacquisition_rejects_oversized_box_then_resets_size() -> None:
+def test_reacquisition_rejects_oversized_box_then_filters_size() -> None:
     """Appearance confidence alone cannot restore an oversized box."""
     frame = np.zeros((64, 64, 3), dtype=np.uint8)
     base = _FakeTracker(template_similarity=0.4)
@@ -116,28 +126,27 @@ def test_reacquisition_rejects_oversized_box_then_resets_size() -> None:
     reacquired = tracker.update(frame, dt=1.0)
 
     assert not tracker.used_estimation
-    np.testing.assert_allclose(reacquired.bbox[2:], (15.0, 12.0))
+    assert 10 < reacquired.bbox[2] < 15
+    assert 10 < reacquired.bbox[3] < 12
 
     base._template_similarity = 0.4
     unobserved = tracker.update(frame, dt=1.0)
 
-    np.testing.assert_allclose(unobserved.bbox[2:], (15.0, 12.0))
+    np.testing.assert_allclose(unobserved.bbox[2:], reacquired.bbox[2:])
 
 
-def test_filtered_size_guides_search_after_extended_loss() -> None:
-    """Use the filtered dimensions around the latest NanoTrack center."""
+def test_score_controls_center_and_size_correction_on_reacquisition() -> None:
     frame = np.zeros((64, 64, 3), dtype=np.uint8)
-    base = _FakeTracker(template_similarity=0.4)
-    tracker = StabilizedKalmanTracker(base)
-    tracker.init(frame, (10.0, 10.0, 10.0, 10.0))
-    for _ in range(15):
-        tracker.update(frame, dt=1.0)
-
-    base._template_similarity = 0.9
-    tracker.update(frame, dt=1.0)
-    base.candidate_bbox = (30.0, 30.0, 20.0, 20.0)
-    corrected = tracker.update(frame, dt=1.0)
-
-    x, y, width, height = base.search_bboxes[-1]
-    np.testing.assert_allclose((width, height), corrected.bbox[2:])
-    np.testing.assert_allclose((x + width / 2, y + height / 2), (40, 40))
+    outputs = []
+    for score in (0.2, 1.0):
+        base = _FakeTracker(template_similarity=0.4)
+        wrapper = StabilizedKalmanTracker(base)
+        wrapper.init(frame, (10, 10, 10, 10))
+        wrapper.update(frame)
+        base._template_similarity = 0.9
+        base.combined_score = score
+        base.candidate_bbox = (20, 10, 15, 12)
+        x, _, width, _ = wrapper.update(frame).bbox
+        outputs.append((x + width / 2, width))
+        assert not wrapper.used_estimation
+    assert np.all(np.array(outputs[1]) > outputs[0])
