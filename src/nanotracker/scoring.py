@@ -15,6 +15,15 @@ class BBox(NamedTuple):
     height: float
 
 
+class AppearanceScores(NamedTuple):
+    """Appearance measurements and adaptation status for one candidate."""
+
+    reference_similarity: float | None
+    template_similarity: float | None
+    appearance_confidence: float | None
+    template_updated: bool
+
+
 @dataclass(frozen=True, slots=True)
 class TrackingScore:
     """Scores produced for one tracking update."""

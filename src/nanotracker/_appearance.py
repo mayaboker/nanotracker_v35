@@ -23,7 +23,7 @@ class AppearanceTemplates:
         *,
         adaptation_threshold: float | None,
         update_rate: float,
-    ) -> tuple[float, float, float, bool]:
+    ) -> scoring.AppearanceScores:
         """Return both similarities, appearance confidence, and adaptation status."""
         candidate_embedding = _embedding(features)
         reference_similarity = scoring.cosine_similarity(
@@ -47,7 +47,12 @@ class AppearanceTemplates:
             self._template_embedding = scoring.normalize_embedding(blended)
             self.features = features
             self._tensor = candidate
-        return reference_similarity, template_similarity, confidence, updated
+        return scoring.AppearanceScores(
+            reference_similarity=reference_similarity,
+            template_similarity=template_similarity,
+            appearance_confidence=confidence,
+            template_updated=updated,
+        )
 
     def refresh(
         self,

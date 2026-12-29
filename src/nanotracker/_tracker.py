@@ -297,10 +297,26 @@ class NanoTrackORT:
         appearance: _appearance.AppearanceTemplates,
         classifier_confidence: float,
         now: float,
-    ) -> tuple[float | None, float | None, float | None, bool]:
-        """Score appearance and adapt the template only after both gates pass."""
+    ) -> scoring.AppearanceScores:
+        """Compare the selected target with the reference and current template.
+
+        Crop the frame at the center and size chosen by box selection. Compare
+        the crop's feature embedding with the fixed reference embedding and the
+        current template embedding using cosine similarity. Appearance confidence
+        is the lower of the two similarities after mapping each to [0, 1].
+
+        In adaptive mode, update the template when classifier confidence meets
+        confidence_threshold and appearance confidence meets
+        template_update_threshold. Record now as the time of that update.
+
+        Returns:
+            An AppearanceScores tuple containing reference similarity, template similarity, appearance
+            confidence, and a flag indicating whether the template was updated.
+            With appearance scoring disabled, return (None, None, None, False)
+            without extracting features or updating the template.
+        """
         if not self.appearance_scoring:
-            return None, None, None, False
+            return scoring.AppearanceScores(None, None, None, False)
 
         # Compare the selected crop with the fixed reference and current template.
         candidate_crop, _ = self._geometry.crop(
@@ -320,22 +336,17 @@ class NanoTrackORT:
             ),
             update_rate=self.template_update_rate,
         )
-        if scores[3]:
+        if scores.template_updated:
             self._last_template_time = now
         return scores
 
     def _build_result(
         self,
         classifier_confidence: float,
-        appearance_scores: tuple[float | None, float | None, float | None, bool],
+        appearance_scores: scoring.AppearanceScores,
     ) -> scoring.TrackingResult:
         """Apply acceptance thresholds and assemble the public result."""
-        (
-            reference_similarity,
-            template_similarity,
-            appearance_confidence,
-            template_updated,
-        ) = appearance_scores
+        appearance_confidence = appearance_scores.appearance_confidence
         # A candidate succeeds only when every enabled confidence gate passes.
         combined = classifier_confidence
         accepted = classifier_confidence >= self.confidence_threshold
@@ -349,11 +360,11 @@ class NanoTrackORT:
             )
         score = scoring.TrackingScore(
             classifier_confidence=classifier_confidence,
-            reference_similarity=reference_similarity,
-            template_similarity=template_similarity,
+            reference_similarity=appearance_scores.reference_similarity,
+            template_similarity=appearance_scores.template_similarity,
             combined_score=combined,
             accepted=accepted,
-            template_updated=template_updated,
+            template_updated=appearance_scores.template_updated,
         )
         self._last_score = score
         return scoring.TrackingResult(success=accepted, bbox=self.bbox, score=score)
