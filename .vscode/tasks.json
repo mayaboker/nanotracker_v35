@@ -3,6 +3,10 @@
   "tasks": [
     {
       "label": "Play stabilized NanoTrack Kalman",
+      "icon": {
+        "id": "play",
+        "color": "terminal.ansiGreen"
+      },
       "type": "process",
       "command": "uv",
       "args": [
@@ -19,6 +23,24 @@
         "env": {
           "OPENBLAS_NUM_THREADS": "1"
         }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Interactive tracker",
+      "icon": {
+        "id": "debug-alt",
+        "color": "terminal.ansiBlue"
+      },
+      "type": "process",
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "scripts/interactive_tracker.py"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
       },
       "problemMatcher": []
     }
