@@ -160,3 +160,30 @@ def test_camera_motion_preserves_velocities_and_transports_uncertainty() -> None
     jacobian = np.eye(7)
     jacobian[:2, :2] = matrix[:2, :2]
     np.testing.assert_allclose(motion._covariance, jacobian @ covariance @ jacobian.T)
+
+
+def test_area_tuning_only_changes_the_measured_area_gain():
+    def corrected(noise):
+        motion = OCSortKalmanFilter((0, 0, 20, 20))
+        motion.predict()
+        motion.correct((4, 1, 18, 20), area_noise_multiplier=noise)
+        return motion.state
+
+    ordinary = corrected(1.0)
+    trusted = corrected(0.25)
+    assert abs(trusted[2] - 360) < abs(ordinary[2] - 360)
+    np.testing.assert_allclose(trusted[[0, 1, 3, 4, 5]], ordinary[[0, 1, 3, 4, 5]])
+
+
+def test_recovery_cap_only_relaxes_upward_area_corrections_during_shrinkage():
+    def area_after(initial_width, measured_width, cap):
+        motion = OCSortKalmanFilter((0, 0, 20, 20))
+        motion.predict()
+        motion.correct((0, 0, initial_width, 20))
+        motion.predict()
+        motion.correct((0, 0, measured_width, 20), recovery_area_ratio=cap)
+        return motion.state[2]
+
+    assert area_after(16, 40, 2.5) > area_after(16, 40, 1.25)
+    assert area_after(16, 5, 2.5) == area_after(16, 5, 1.25)
+    assert area_after(22, 40, 2.5) == area_after(22, 40, 1.25)

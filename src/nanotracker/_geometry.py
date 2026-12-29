@@ -45,7 +45,6 @@ class NanoTrackGeometry:
         frame_shape: tuple[int, ...],
         center: np.ndarray,
         size: np.ndarray,
-        source_side: int | None = None,
     ) -> tuple[scoring.BBox, float]:
         """Rank candidates and return the selected box and confidence."""
         logits = classification[0].reshape(2, -1)
@@ -59,8 +58,6 @@ class NanoTrackGeometry:
         boxes = np.stack(((x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1))
 
         scale = self._template_size / self._context_side(size)
-        if source_side is not None:
-            scale = self._search_size / source_side
         scale_penalty = _change(
             _size_score(boxes[2], boxes[3]) / _size_score(*(size * scale))
         )
@@ -80,32 +77,6 @@ class NanoTrackGeometry:
         size = np.maximum(10, np.minimum(size, boundary))
         return to_bbox(center, size), float(scores[best])
 
-    def expanded_search_side(
-        self, size: np.ndarray, extent: np.ndarray | None, limit: int
-    ) -> int | None:
-        """Return a larger source crop only when projected corners require it."""
-        if extent is None:
-            return None
-        extent = np.asarray(extent, dtype=np.float64)
-        if (
-            extent.shape != (2,)
-            or not np.isfinite(extent).all()
-            or np.any(extent <= 0)
-        ):
-            return None
-        if max(extent) > limit:
-            return None
-        side = self._search_side(extent)
-        if self._search_side(size) < side <= limit:
-            return side
-        return None
-
-    def _search_side(self, size: np.ndarray) -> int:
-        side = (
-            self._context_side(size) * self._search_size / self._template_size
-        )
-        return max(1, round(side))
-
     def crop(
         self,
         frame: np.ndarray,
@@ -114,14 +85,13 @@ class NanoTrackGeometry:
         channel_average: np.ndarray,
         *,
         search: bool = False,
-        source_side: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return the model tensor and pixels for a template or search crop."""
+        side = self._context_side(size)
         model_size = self._search_size if search else self._template_size
         if search:
-            side = source_side or self._search_side(size)
-        else:
-            side = max(1, round(self._context_side(size)))
+            side = side * self._search_size / self._template_size
+        side = max(1, round(side))
         x, y = np.floor(center - (side + 1) / 2 + 0.5).astype(int)
         frame_height, frame_width = frame.shape[:2]
         x0, y0 = max(0, x), max(0, y)

@@ -73,29 +73,3 @@ def test_tracker_rejects_a_head_with_invalid_tensor_shape() -> None:
             ValueError, match=r"tensor with shape \(1, 4, 15, 15\)"
         ):
             nanotracker.NanoTrackORT(_BACKBONE, _HEAD)
-
-
-def test_corner_enlargement_and_decoding_use_the_same_pixel_scale():
-    tracker = nanotracker.NanoTrackORT(_BACKBONE, _HEAD)
-    geometry = tracker._geometry
-    size = np.array([40., 20.])
-    assert geometry.expanded_search_side(size, size, 640) is None
-    assert geometry.expanded_search_side(size, np.array([300., 300.]), 640) is None
-    source_side = geometry.expanded_search_side(size, np.array([80., 50.]), 640)
-    assert source_side is not None
-    # A peak one grid cell to the right, with a box equal to the true prior.
-    logits = np.full((1, 2, 15, 15), -30.0)
-    logits[:, 0] = 0
-    logits[0, 1, 7, 8] = 30
-    scale = 255 / source_side
-    distances = np.empty((1, 4, 15, 15))
-    distances[:] = np.tile(size / 2 * scale, 2)[None, :, None, None]
-    bbox, _ = geometry.select_box(
-        logits,
-        distances,
-        (480, 640, 3),
-        np.array([160.0, 100.0]),
-        size,
-        source_side,
-    )
-    np.testing.assert_allclose(bbox, (140 + 16 / scale, 90, 40, 20), atol=1e-6)

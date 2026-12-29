@@ -1,13 +1,12 @@
 """NanoTrack composition with camera stabilization and Kalman motion state."""
 
-from collections import deque
 from collections.abc import Sequence
 from time import perf_counter
 
 import numpy as np
 
 from nanotracker import _geometry, kalman, scoring, stabilization
-from nanotracker import tracker as nano_tracker
+from nanotracker import _tracker as nano_tracker
 
 
 class StabilizedKalmanTracker:
@@ -20,6 +19,8 @@ class StabilizedKalmanTracker:
 
     _REACQUISITION_SIZE_RATIO = 1.75
     _SCORE_FLOOR = 0.05
+    _AREA_NOISE_MULTIPLIER = 0.25
+    _RECOVERY_AREA_RATIO = 2.5
 
     def __init__(
         self,
@@ -41,8 +42,6 @@ class StabilizedKalmanTracker:
         self._last_update_time: float | None = None
         self._low_template_frames = 0
         self._last_confirmed_size = (0.0, 0.0)
-        self._size_history: deque[tuple[float, float]] = deque(maxlen=30)
-        self._smaller_sizes: deque[tuple[float, float]] = deque(maxlen=5)
         self._estimation_frames = 0
 
     @property
@@ -75,9 +74,6 @@ class StabilizedKalmanTracker:
         self._tracker.init(frame, bbox)
         self._kalman = kalman.OCSortKalmanFilter(bbox)
         self._last_confirmed_size = self._kalman.bbox[2:]
-        self._size_history.clear()
-        self._size_history.append(self._last_confirmed_size)
-        self._smaller_sizes.clear()
         self._last_update_time = perf_counter()
         self._low_template_frames = 0
         self._estimation_frames = 0
@@ -94,48 +90,32 @@ class StabilizedKalmanTracker:
             raise ValueError("dt must be finite and >= 0")
         self._last_update_time = now
 
-        extent = self._prepare_search(frame, motion)
-        visual = self._tracker.update(frame, dt=elapsed, search_extent=extent)
+        # 1. Move the search center into the current frame and predict motion.
+        self._prepare_search(frame, motion)
+
+        # 2. Measure the candidate box and its visual confidence.
+        visual = self._tracker.update(frame, dt=elapsed)
+
+        # 3. Correct the predicted center and size, or freeze size on rejection.
         filtered_bbox = self._update_motion(motion, visual)
+
+        # 4. Return the Kalman box with the visual success flag and score.
         return scoring.TrackingResult(
             success=visual.success, bbox=filtered_bbox, score=visual.score
         )
 
     def _prepare_search(
         self, frame: np.ndarray, motion: kalman.OCSortKalmanFilter
-    ) -> np.ndarray | None:
+    ) -> None:
         """Center the raw search on the camera-corrected previous posterior."""
-        previous = motion.bbox
         transform, estimated = self._stabilizer.update_frame_motion(
-            frame, previous
+            frame, motion.bbox
         )
-        anchor = motion.transform_position(transform) if estimated else previous
+        anchor = (
+            motion.transform_position(transform) if estimated else motion.bbox
+        )
         self._tracker._set_bbox(anchor)
         motion.predict()
-        if not estimated:
-            return None
-        return self._projected_search_extent(previous, anchor, transform)
-
-    def _projected_search_extent(
-        self,
-        previous: scoring.BBox,
-        anchor: scoring.BBox,
-        transform: np.ndarray,
-    ) -> np.ndarray | None:
-        """Size the crop symmetrically about the separately projected center."""
-        x, y, width, height = previous
-        center = np.array([x + width / 2, y + height / 2])
-        half_size = np.array(self._last_confirmed_size) / 2
-        corners = center + half_size * np.array(
-            [[-1, -1], [1, -1], [1, 1], [-1, 1]]
-        )
-        projected = corners @ transform[:, :2].T + transform[:, 2]
-        depth = projected[:, 2]
-        if not (np.all(depth > 1e-6) or np.all(depth < -1e-6)):
-            return None
-        anchor_center = np.array(anchor[:2]) + np.array(anchor[2:]) / 2
-        offsets = projected[:, :2] / depth[:, None] - anchor_center
-        return 2 * np.max(np.abs(offsets), axis=0)
 
     def _update_motion(
         self, motion: kalman.OCSortKalmanFilter, visual: scoring.TrackingResult
@@ -156,39 +136,19 @@ class StabilizedKalmanTracker:
                 and not self._has_plausible_size(visual.bbox)
             )
         ):
-            self._smaller_sizes.clear()
             self._estimation_frames += 1
             return motion.hold(freeze_size=True)
 
-        held_size = self._size_to_hold(visual.bbox[2:])
         filtered = motion.correct(
             visual.bbox,
-            hold_size=held_size,
+            area_noise_multiplier=self._AREA_NOISE_MULTIPLIER,
+            recovery_area_ratio=self._RECOVERY_AREA_RATIO,
             measurement_noise_multiplier=1
             / max(visual.score.combined_score, self._SCORE_FLOOR),
         )
         self._last_confirmed_size = filtered[2:]
-        if held_size is None:
-            self._size_history.append(self._last_confirmed_size)
         self._estimation_frames = 0
         return filtered
-
-    def _size_to_hold(
-        self, measured: tuple[float, float]
-    ) -> tuple[float, float] | None:
-        """Hold the median-area size until a sustained scale decrease is seen."""
-        sizes = np.asarray(self._size_history)
-        trusted = sizes[np.argsort(sizes.prod(axis=1))[len(sizes) // 2]]
-        if measured[0] * measured[1] < 0.65 * trusted.prod():
-            self._smaller_sizes.append(measured)
-            batch = np.asarray(self._smaller_sizes)
-            if len(batch) < self._smaller_sizes.maxlen or np.any(
-                batch.max(axis=0) > 1.20 * batch.min(axis=0)
-            ):
-                return float(trusted[0]), float(trusted[1])
-            self._size_history.clear()
-        self._smaller_sizes.clear()
-        return None
 
     def _has_plausible_size(self, bbox: scoring.BBox) -> bool:
         """Check each candidate dimension against the last confirmed box."""

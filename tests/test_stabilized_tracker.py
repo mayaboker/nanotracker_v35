@@ -26,9 +26,8 @@ class _FakeTracker:
     def _set_bbox(self, bbox) -> None:
         self.search_bboxes.append(bbox)
 
-    def update(self, _frame, *, dt, search_extent=None) -> TrackingResult:
+    def update(self, _frame, *, dt) -> TrackingResult:
         del dt
-        self.search_extent = search_extent
         score = TrackingScore(
             classifier_confidence=0.9,
             reference_similarity=0.8,
@@ -151,59 +150,3 @@ def test_score_controls_center_and_size_correction_on_reacquisition() -> None:
         outputs.append((x + width / 2, width))
         assert not wrapper.used_estimation
     assert np.all(np.array(outputs[1]) > outputs[0])
-
-
-def test_corner_extent_handles_perspective_and_repeated_roll():
-    frame = np.zeros((240, 320, 3), dtype=np.uint8)
-    base = _FakeTracker(template_similarity=0.0)
-    camera = CameraStabilizer()
-    tracker = StabilizedKalmanTracker(base, stabilizer=camera)
-    tracker.init(frame, (60, 90, 80, 20))
-    angle = np.pi / 4
-    rotation = np.array(
-        [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
-    )
-    center = np.array([100.0, 100.0])
-    roll = np.eye(3)
-    roll[:2, :2] = rotation
-    roll[:2, 2] = center - rotation @ center
-    for matrix in [
-        np.eye(3),
-        roll,
-        roll,
-        np.array([[1, 0, 3], [0, 1, 4], [0.002, 0, 1]]),
-    ]:
-        previous = tracker.bbox
-        camera.update_frame_motion = lambda *args: (matrix, True)
-        tracker.update(frame)
-        x, y, w, h = previous
-        corners = (
-            np.array(
-                [[x, y, 1], [x + w, y, 1], [x + w, y + h, 1], [x, y + h, 1]]
-            )
-            @ matrix.T
-        )
-        projected = corners[:, :2] / corners[:, 2:]
-        cx, cy = np.array(tracker.bbox[:2]) + np.array([w, h]) / 2
-        np.testing.assert_allclose(
-            base.search_extent, 2 * np.max(abs(projected - [cx, cy]), axis=0)
-        )
-        np.testing.assert_allclose(tracker.bbox[2:], [80, 20])
-    # A valid center with corners on opposite sides of the projective horizon.
-    horizon = np.array([[1, 0, 0], [0, 1, 0], [0.02, 0, -1.5]])
-    camera.update_frame_motion = lambda *args: (horizon, True)
-    tracker.update(frame)
-    assert base.search_extent is None
-
-
-def test_suspicious_shrink_updates_center_until_smaller_size_is_confirmed():
-    frame = np.zeros((160, 160, 3), dtype=np.uint8)
-    base = _FakeTracker(template_similarity=0.9)
-    wrapper = StabilizedKalmanTracker(base)
-    wrapper.init(frame, (25, 25, 40, 40))
-    base.candidate_bbox = (50, 50, 29, 29)
-    for _ in range(4):
-        box = wrapper.update(frame).bbox
-        np.testing.assert_allclose(box[2:], (40, 40))
-        assert box[0] > 25 and not wrapper.used_estimation
-    assert wrapper.update(frame).bbox[2] < 40

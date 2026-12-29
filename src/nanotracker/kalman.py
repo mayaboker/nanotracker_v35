@@ -106,7 +106,8 @@ class OCSortKalmanFilter:
         max_size_ratio: float = 1.25,
         reset_size: bool = False,
         measurement_noise_multiplier: float = 1.0,
-        hold_size: tuple[float, float] | None = None,
+        area_noise_multiplier: float = 1.0,
+        recovery_area_ratio: float | None = None,
     ) -> BBox:
         """Apply one valid ``xywh`` measurement and return the filtered box."""
         measurement = self._bbox_to_measurement(measurement_bbox)
@@ -119,39 +120,40 @@ class OCSortKalmanFilter:
             raise ValueError(
                 "measurement_noise_multiplier must be finite and positive"
             )
+        if not np.isfinite(area_noise_multiplier) or area_noise_multiplier <= 0:
+            raise ValueError("area_noise_multiplier must be finite and positive")
+        if recovery_area_ratio is not None and (
+            not np.isfinite(recovery_area_ratio) or recovery_area_ratio < 1
+        ):
+            raise ValueError("recovery_area_ratio must be finite and >= 1")
         noise = self._measurement_noise * measurement_noise_multiplier
+        noise[2, 2] *= area_noise_multiplier
         observed_size = measurement[2:4].copy()
         for index in (2, 3):
             current = self._state[index, 0]
             measured = measurement[index, 0]
+            upper_ratio = max_size_ratio
+            if index == 2 and self._state[6, 0] < 0 and recovery_area_ratio is not None:
+                upper_ratio = max(max_size_ratio, recovery_area_ratio)
             measurement[index, 0] = np.clip(
-                measured, current / max_size_ratio, current * max_size_ratio
+                measured, current / max_size_ratio, current * upper_ratio
             )
-        observation = self._measurement_matrix
-        if hold_size is not None:
-            held_shape = self._bbox_to_measurement((0, 0, *hold_size))[2:4]
-            observation = observation[:2]
-            measurement = measurement[:2]
-            noise = noise[:2, :2]
-        innovation = measurement - observation @ self._state
+        innovation = measurement - self._measurement_matrix @ self._state
         system_covariance = (
-            observation
+            self._measurement_matrix
             @ self._covariance
-            @ observation.T
+            @ self._measurement_matrix.T
             + noise
         )
         gain = np.linalg.solve(
             system_covariance,
-            observation @ self._covariance,
+            self._measurement_matrix @ self._covariance,
         ).T
         self._state += gain @ innovation
         identity = np.eye(self._STATE_SIZE, dtype=np.float64)
-        residual = identity - gain @ observation
+        residual = identity - gain @ self._measurement_matrix
         self._covariance = residual @ self._covariance
-        if hold_size is not None:
-            self._state[2:4] = held_shape
-            self._state[6, 0] = 0.0
-        elif reset_size:
+        if reset_size:
             self._state[2:4] = observed_size
             self._state[6, 0] = 0.0
         self._keep_shape_positive()
