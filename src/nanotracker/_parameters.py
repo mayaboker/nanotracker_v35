@@ -1,5 +1,15 @@
 """Default parameters for the NanoTrack tracking pipeline."""
 
+from enum import StrEnum
+
+
+class TemplateUpdateMode(StrEnum):
+    """Control automatic updates to the target appearance template."""
+
+    FIXED = "fixed"
+    ADAPTIVE = "adaptive"
+
+
 # Model files and inference
 # Extracts features from template and search crops.
 BACKBONE_PATH = "models/nanotrack_backbone_sim.onnx"
@@ -47,7 +57,7 @@ APPEARANCE_WEIGHT = 0.25
 # Minimum appearance confidence for a successful visual update.
 APPEARANCE_THRESHOLD = 0.5
 # Use "adaptive" to allow automatic template updates.
-TEMPLATE_UPDATE_MODE = "fixed"
+TEMPLATE_UPDATE_MODE = TemplateUpdateMode.ADAPTIVE
 # Minimum appearance confidence for automatic adaptation.
 TEMPLATE_UPDATE_THRESHOLD = 0.8
 # Fraction of candidate embedding incorporated per eligible update.

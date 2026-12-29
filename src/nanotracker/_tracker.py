@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from copy import copy
 from time import perf_counter
-from typing import Literal, Sequence, TYPE_CHECKING
+from typing import Sequence, TYPE_CHECKING
 
 import cv2
 import numpy as np
 
 from nanotracker import _parameters as params
 from nanotracker import _appearance, _geometry, _inference, scoring
+from nanotracker._parameters import TemplateUpdateMode
 
 if TYPE_CHECKING:
     import onnxruntime as ort
-
-TemplateUpdateMode = Literal["fixed", "adaptive"]
 
 
 class NanoTrackORT:
@@ -30,7 +29,7 @@ class NanoTrackORT:
         appearance_scoring: Whether to calculate cosine appearance scores.
         appearance_weight: Weight of appearance confidence in the combined score.
         appearance_threshold: Minimum appearance confidence for success.
-        template_update_mode: Fixed or adaptive template behavior.
+        template_update_mode: Template adaptation policy. Defaults to adaptive.
         template_update_threshold: Minimum appearance confidence for adaptation.
         template_update_rate: Exponential update rate for the adaptive embedding.
         template_fc_hz: Pixel-template low-pass cutoff, or zero to bypass it.
@@ -56,7 +55,7 @@ class NanoTrackORT:
         appearance_scoring: bool = params.APPEARANCE_SCORING,
         appearance_weight: float = params.APPEARANCE_WEIGHT,
         appearance_threshold: float = params.APPEARANCE_THRESHOLD,
-        template_update_mode: TemplateUpdateMode = params.TEMPLATE_UPDATE_MODE,
+        template_update_mode: TemplateUpdateMode | str = params.TEMPLATE_UPDATE_MODE,
         template_update_threshold: float = params.TEMPLATE_UPDATE_THRESHOLD,
         template_update_rate: float = params.TEMPLATE_UPDATE_RATE,
         template_fc_hz: float = params.TEMPLATE_CUTOFF_HZ,
@@ -68,8 +67,8 @@ class NanoTrackORT:
             appearance_threshold,
             template_update_threshold,
             template_update_rate,
-            template_update_mode,
         )
+        self.template_update_mode = template_update_mode
         self._models = _inference.NanoTrackModels(
             backbone_path, head_path, providers=providers, threads=threads
         )
@@ -78,7 +77,6 @@ class NanoTrackORT:
         self.appearance_scoring = bool(appearance_scoring)
         self.appearance_weight = appearance_weight
         self.appearance_threshold = appearance_threshold
-        self.template_update_mode = template_update_mode
         self.template_update_threshold = template_update_threshold
         self.template_update_rate = template_update_rate
         self.template_fc_hz = template_fc_hz
@@ -114,6 +112,15 @@ class NanoTrackORT:
     @head.setter
     def head(self, session: ort.InferenceSession) -> None:
         self._models.head = session
+
+    @property
+    def template_update_mode(self) -> TemplateUpdateMode:
+        """Return the policy for automatic template updates."""
+        return self._template_update_mode
+
+    @template_update_mode.setter
+    def template_update_mode(self, mode: TemplateUpdateMode | str) -> None:
+        self._template_update_mode = TemplateUpdateMode(mode)
 
     @property
     def template_fc_hz(self) -> float:
@@ -324,7 +331,7 @@ class NanoTrackORT:
         )
         candidate_features = self._models.features(candidate_crop)
         can_adapt = (
-            self.template_update_mode == "adaptive"
+            self.template_update_mode is TemplateUpdateMode.ADAPTIVE
             and classifier_confidence >= self.confidence_threshold
         )
         # The appearance threshold is the second gate for template adaptation.
@@ -390,7 +397,6 @@ class NanoTrackORT:
         appearance_threshold: float,
         template_update_threshold: float,
         template_update_rate: float,
-        template_update_mode: str,
     ) -> None:
         if threads < 0:
             raise ValueError("threads must be >= 0")
@@ -406,10 +412,6 @@ class NanoTrackORT:
         ):
             raise ValueError(
                 "confidence, weight, threshold, and rate values must be in [0, 1]"
-            )
-        if template_update_mode not in ("fixed", "adaptive"):
-            raise ValueError(
-                "template_update_mode must be 'fixed' or 'adaptive'"
             )
 
     def _reset_state(self) -> None:

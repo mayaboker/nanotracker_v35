@@ -9,7 +9,7 @@ import time
 import cv2
 
 from nanotracker import _parameters as params
-from nanotracker import BBox, NanoTrackORT, StabilizedKalmanTracker
+from nanotracker import BBox, NanoTrackORT, TemplateUpdateMode, StabilizedKalmanTracker
 
 try:
     from scripts.track_car1 import draw_result, first_annotation
@@ -20,7 +20,7 @@ except ModuleNotFoundError:
 def play(
     video_path: Path,
     bbox: BBox,
-    template_mode: str,
+    template_mode: TemplateUpdateMode,
 ) -> None:
     """Track from a first-frame xywh box at the video's reported frame rate."""
     capture = cv2.VideoCapture(str(video_path))
@@ -94,7 +94,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--template-mode",
-        choices=("fixed", "adaptive"),
+        type=TemplateUpdateMode,
+        choices=list(TemplateUpdateMode),
         default=params.TEMPLATE_UPDATE_MODE,
     )
     args = parser.parse_args()

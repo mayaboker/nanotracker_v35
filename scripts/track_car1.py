@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from nanotracker import _parameters as params
-from nanotracker import BBox, NanoTrackORT, TrackingResult
+from nanotracker import BBox, NanoTrackORT, TemplateUpdateMode, TrackingResult
 
 
 def first_annotation(path: Path) -> BBox:
@@ -76,7 +76,7 @@ def draw_result(
         )
 
 
-def play(rate: str, template_mode: str) -> None:
+def play(rate: str, template_mode: TemplateUpdateMode) -> None:
     """Play one car1 video with live tracking annotations."""
     root = Path(__file__).resolve().parents[1]
     video_path = root / "data" / f"car1_{rate}hz.mp4"
@@ -128,7 +128,8 @@ def main() -> None:
     parser.add_argument("--rate", choices=("10", "30"), default="30")
     parser.add_argument(
         "--template-mode",
-        choices=("fixed", "adaptive"),
+        type=TemplateUpdateMode,
+        choices=list(TemplateUpdateMode),
         default=None,
         help="Choose fixed or similarity-gated adaptive template updates.",
     )
@@ -141,7 +142,9 @@ def main() -> None:
     if args.adaptive and args.template_mode is not None:
         parser.error("use either --adaptive or --template-mode, not both")
     template_mode = (
-        "adaptive" if args.adaptive else args.template_mode or params.TEMPLATE_UPDATE_MODE
+        TemplateUpdateMode.ADAPTIVE
+        if args.adaptive
+        else args.template_mode or params.TEMPLATE_UPDATE_MODE
     )
     play(args.rate, template_mode)
 

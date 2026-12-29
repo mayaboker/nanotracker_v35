@@ -67,7 +67,7 @@ new_template = normalize(
 )
 ```
 
-Use `template_update_mode="fixed"` to disable automatic updates. A manual
+Adaptive mode is the default. Use `template_update_mode="fixed"` to disable automatic updates. A manual
 `refresh_template()` is still available when the caller knows the current box
 is trustworthy. Use `reseed()` when the target has been deliberately recovered.
 

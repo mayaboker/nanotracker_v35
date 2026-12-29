@@ -75,3 +75,13 @@ def test_tracker_rejects_a_head_with_invalid_tensor_shape() -> None:
             ValueError, match=r"tensor with shape \(1, 4, 15, 15\)"
         ):
             nanotracker.NanoTrackORT(_BACKBONE, _HEAD)
+
+
+def test_template_update_mode_defaults_to_adaptive_and_accepts_strings() -> None:
+    tracker = nanotracker.NanoTrackORT(_BACKBONE, _HEAD)
+    assert tracker.template_update_mode is nanotracker.TemplateUpdateMode.ADAPTIVE
+    tracker.template_update_mode = "fixed"
+    assert tracker.template_update_mode is nanotracker.TemplateUpdateMode.FIXED
+    with pytest.raises(ValueError):
+        tracker.template_update_mode = "unknown"
+    assert tracker.template_update_mode is nanotracker.TemplateUpdateMode.FIXED
