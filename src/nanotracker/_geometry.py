@@ -5,6 +5,7 @@ from collections.abc import Sequence
 import cv2
 import numpy as np
 
+from nanotracker import _parameters as params
 from nanotracker import scoring
 
 
@@ -74,7 +75,7 @@ class NanoTrackGeometry:
         size = size * (1 - learning_rate) + selected[2:] * learning_rate
         boundary = np.array(frame_shape[1::-1])
         center = np.clip(center, 0, boundary)
-        size = np.maximum(10, np.minimum(size, boundary))
+        size = np.maximum(params.MIN_BOX_SIDE, np.minimum(size, boundary))
         return to_bbox(center, size), float(scores[best])
 
     def crop(
@@ -156,15 +157,16 @@ def to_bbox(center: np.ndarray, size: np.ndarray) -> scoring.BBox:
 
 
 def validate_frame(frame: np.ndarray) -> None:
-    """Require a BGR uint8 image with both sides at least ten pixels."""
+    """Require a BGR uint8 image large enough for tracking."""
     if (
         not isinstance(frame, np.ndarray)
         or frame.dtype != np.uint8
         or frame.ndim != 3
         or frame.shape[2] != 3
-        or min(frame.shape[:2]) < 10
+        or min(frame.shape[:2]) < params.MIN_FRAME_SIDE
     ):
-        raise ValueError("frame must be a uint8 BGR image at least 10x10")
+        minimum = params.MIN_FRAME_SIDE
+        raise ValueError(f"frame must be a uint8 BGR image at least {minimum}x{minimum}")
 
 
 def _change(values: np.ndarray) -> np.ndarray:
@@ -172,5 +174,5 @@ def _change(values: np.ndarray) -> np.ndarray:
 
 
 def _size_score(width: np.ndarray, height: np.ndarray) -> np.ndarray:
-    padding = (width + height) * 0.5
+    padding = (width + height) * params.SIZE_SCORE_PADDING
     return np.sqrt((width + padding) * (height + padding))

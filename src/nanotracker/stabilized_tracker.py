@@ -5,6 +5,7 @@ from time import perf_counter
 
 import numpy as np
 
+from nanotracker import _parameters as params
 from nanotracker import _geometry, kalman, scoring, stabilization
 from nanotracker import _tracker as nano_tracker
 
@@ -17,16 +18,11 @@ class StabilizedKalmanTracker:
     Camera motion is compensated on box centers, with size in raw pixels.
     """
 
-    _REACQUISITION_SIZE_RATIO = 1.75
-    _SCORE_FLOOR = 0.05
-    _AREA_NOISE_MULTIPLIER = 0.25
-    _RECOVERY_AREA_RATIO = 2.5
-
     def __init__(
         self,
         tracker: nano_tracker.NanoTrackORT,
         *,
-        template_threshold: float = 0.5,
+        template_threshold: float = params.TEMPLATE_SIMILARITY_THRESHOLD,
         stabilizer: stabilization.CameraStabilizer | None = None,
     ) -> None:
         """Compose an existing NanoTrack model with motion compensation."""
@@ -121,6 +117,8 @@ class StabilizedKalmanTracker:
         self, motion: kalman.OCSortKalmanFilter, visual: scoring.TrackingResult
     ) -> scoring.BBox:
         """Gate visual measurements, then scale their noise by reliability."""
+        # 1. Count consecutive frames with missing or below-threshold template
+        # similarity. A passing match resets the count.
         similarity = visual.score.template_similarity
         template_ok = (
             similarity is not None and similarity >= self.template_threshold
@@ -128,6 +126,9 @@ class StabilizedKalmanTracker:
         self._low_template_frames = (
             0 if template_ok else self._low_template_frames + 1
         )
+
+        # 2. Require tracking success and a template match. After a prediction-only
+        # frame, also check width and height against the last confirmed size.
         if (
             not visual.success
             or not template_ok
@@ -136,23 +137,29 @@ class StabilizedKalmanTracker:
                 and not self._has_plausible_size(visual.bbox)
             )
         ):
+            # 3. On rejection, keep the predicted center and the previous size.
             self._estimation_frames += 1
             return motion.hold(freeze_size=True)
 
+        # 4. Fuse the accepted box with the prediction. A lower combined score
+        # gives the measurement less weight. The floor caps the noise multiplier.
         filtered = motion.correct(
             visual.bbox,
-            area_noise_multiplier=self._AREA_NOISE_MULTIPLIER,
-            recovery_area_ratio=self._RECOVERY_AREA_RATIO,
+            area_noise_multiplier=params.VISUAL_AREA_NOISE_MULTIPLIER,
+            recovery_area_ratio=params.RECOVERY_AREA_RATIO,
             measurement_noise_multiplier=1
-            / max(visual.score.combined_score, self._SCORE_FLOOR),
+            / max(visual.score.combined_score, params.SCORE_FLOOR),
         )
+
+        # 5. Save the filtered size for future reacquisition checks and reset
+        # the count of prediction-only frames.
         self._last_confirmed_size = filtered[2:]
         self._estimation_frames = 0
         return filtered
 
     def _has_plausible_size(self, bbox: scoring.BBox) -> bool:
         """Check each candidate dimension against the last confirmed box."""
-        limit = self._REACQUISITION_SIZE_RATIO
+        limit = params.REACQUISITION_SIZE_RATIO
         return all(
             1 / limit <= candidate / confirmed <= limit
             for candidate, confirmed in zip(bbox[2:], self._last_confirmed_size)

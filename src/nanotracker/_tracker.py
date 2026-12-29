@@ -9,6 +9,7 @@ from typing import Literal, Sequence, TYPE_CHECKING
 import cv2
 import numpy as np
 
+from nanotracker import _parameters as params
 from nanotracker import _appearance, _geometry, _inference, scoring
 
 if TYPE_CHECKING:
@@ -35,30 +36,30 @@ class NanoTrackORT:
         template_fc_hz: Pixel-template low-pass cutoff, or zero to bypass it.
     """
 
-    TEMPLATE_SIZE = 127
-    SEARCH_SIZE = 255
-    SCORE_SIZE = 15
-    STRIDE = 16
-    CONTEXT = 0.5
-    PENALTY_K = 0.138
-    WINDOW_INFLUENCE = 0.455
-    LR = 0.348
+    TEMPLATE_SIZE = params.TEMPLATE_SIZE
+    SEARCH_SIZE = params.SEARCH_SIZE
+    SCORE_SIZE = params.SCORE_SIZE
+    STRIDE = params.STRIDE
+    CONTEXT = params.CONTEXT
+    PENALTY_K = params.PENALTY_K
+    WINDOW_INFLUENCE = params.WINDOW_INFLUENCE
+    LR = params.SIZE_LEARNING_RATE
 
     def __init__(
         self,
-        backbone_path: str = "models/nanotrack_backbone_sim.onnx",
-        head_path: str = "models/nanotrack_head_sim.onnx",
+        backbone_path: str = params.BACKBONE_PATH,
+        head_path: str = params.HEAD_PATH,
         *,
         providers: Sequence[str] | None = None,
-        threads: int = 1,
-        confidence_threshold: float = 0.0,
-        appearance_scoring: bool = True,
-        appearance_weight: float = 0.25,
-        appearance_threshold: float = 0.5,
-        template_update_mode: TemplateUpdateMode = "fixed",
-        template_update_threshold: float = 0.8,
-        template_update_rate: float = 0.1,
-        template_fc_hz: float = 0.0,
+        threads: int = params.INFERENCE_THREADS,
+        confidence_threshold: float = params.CONFIDENCE_THRESHOLD,
+        appearance_scoring: bool = params.APPEARANCE_SCORING,
+        appearance_weight: float = params.APPEARANCE_WEIGHT,
+        appearance_threshold: float = params.APPEARANCE_THRESHOLD,
+        template_update_mode: TemplateUpdateMode = params.TEMPLATE_UPDATE_MODE,
+        template_update_threshold: float = params.TEMPLATE_UPDATE_THRESHOLD,
+        template_update_rate: float = params.TEMPLATE_UPDATE_RATE,
+        template_fc_hz: float = params.TEMPLATE_CUTOFF_HZ,
     ) -> None:
         self._validate_options(
             threads,

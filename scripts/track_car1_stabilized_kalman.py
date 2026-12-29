@@ -8,6 +8,7 @@ import time
 
 import cv2
 
+from nanotracker import _parameters as params
 from nanotracker import NanoTrackORT, StabilizedKalmanTracker
 
 try:
@@ -34,11 +35,7 @@ def play(
             raise RuntimeError(f"Could not determine the frame rate: {video_path}")
 
         tracker = StabilizedKalmanTracker(
-            NanoTrackORT(
-                appearance_scoring=True,
-                template_update_mode=template_mode,
-            ),
-            template_threshold=0.5,
+            NanoTrackORT(template_update_mode=template_mode)
         )
         tracker.init(frame, bbox)
         window_name = f"Stabilized NanoTrack Kalman — {video_path.name}"
@@ -96,7 +93,9 @@ def main() -> None:
         help="CSV whose first row supplies the starting xywh box",
     )
     parser.add_argument(
-        "--template-mode", choices=("fixed", "adaptive"), default="fixed"
+        "--template-mode",
+        choices=("fixed", "adaptive"),
+        default=params.TEMPLATE_UPDATE_MODE,
     )
     args = parser.parse_args()
     try:

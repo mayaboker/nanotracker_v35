@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from nanotracker import _parameters as params
 from nanotracker.scoring import BBox
 
 
@@ -18,7 +19,7 @@ class OCSortKalmanFilter:
 
     _STATE_SIZE = 7
     _MEASUREMENT_SIZE = 4
-    _EPSILON = 1e-6
+    _EPSILON = params.KALMAN_EPSILON
 
     def __init__(self, initial_bbox: Sequence[float]) -> None:
         """Initialize the filter from an ``xywh`` bounding box."""
@@ -33,16 +34,9 @@ class OCSortKalmanFilter:
             self._MEASUREMENT_SIZE, dtype=np.float64
         )
 
-        self._measurement_noise = np.eye(
-            self._MEASUREMENT_SIZE, dtype=np.float64
-        )
-        self._measurement_noise[2:, 2:] *= 10.0
-        self._covariance = np.eye(self._STATE_SIZE, dtype=np.float64)
-        self._covariance[4:, 4:] *= 1000.0
-        self._covariance *= 10.0
-        self._process_noise = np.eye(self._STATE_SIZE, dtype=np.float64)
-        self._process_noise[-1, -1] *= 0.01
-        self._process_noise[4:, 4:] *= 0.01
+        self._measurement_noise = np.diag(params.MEASUREMENT_VARIANCES)
+        self._covariance = np.diag(params.INITIAL_VARIANCES)
+        self._process_noise = np.diag(params.PROCESS_VARIANCES)
 
         self._state = np.zeros((self._STATE_SIZE, 1), dtype=np.float64)
         self._state[:4] = self._bbox_to_measurement(initial_bbox)
@@ -103,10 +97,10 @@ class OCSortKalmanFilter:
         self,
         measurement_bbox: Sequence[float],
         *,
-        max_size_ratio: float = 1.25,
+        max_size_ratio: float = params.MAX_SIZE_RATIO,
         reset_size: bool = False,
-        measurement_noise_multiplier: float = 1.0,
-        area_noise_multiplier: float = 1.0,
+        measurement_noise_multiplier: float = params.MEASUREMENT_NOISE_MULTIPLIER,
+        area_noise_multiplier: float = params.AREA_NOISE_MULTIPLIER,
         recovery_area_ratio: float | None = None,
     ) -> BBox:
         """Apply one valid ``xywh`` measurement and return the filtered box."""

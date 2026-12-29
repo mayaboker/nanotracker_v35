@@ -9,6 +9,7 @@ import time
 import cv2
 import numpy as np
 
+from nanotracker import _parameters as params
 from nanotracker import NanoTrackORT, TrackingResult
 
 
@@ -90,10 +91,7 @@ def play(rate: str, template_mode: str) -> None:
         capture.release()
         raise RuntimeError(f"Could not read the first frame: {video_path}")
 
-    tracker = NanoTrackORT(
-        appearance_scoring=True,
-        template_update_mode=template_mode,
-    )
+    tracker = NanoTrackORT(template_update_mode=template_mode)
     tracker.init(frame, bbox)
     frame_interval = 1 / float(rate)
     next_frame_at = time.perf_counter()
@@ -142,7 +140,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.adaptive and args.template_mode is not None:
         parser.error("use either --adaptive or --template-mode, not both")
-    template_mode = "adaptive" if args.adaptive else args.template_mode or "fixed"
+    template_mode = (
+        "adaptive" if args.adaptive else args.template_mode or params.TEMPLATE_UPDATE_MODE
+    )
     play(args.rate, template_mode)
 
 

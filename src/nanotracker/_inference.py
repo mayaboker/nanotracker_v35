@@ -5,6 +5,8 @@ from collections.abc import Sequence
 import numpy as np
 import onnxruntime as ort
 
+from nanotracker import _parameters as params
+
 
 class NanoTrackModels:
     """Load the backbone and head and bind their inputs and outputs."""
@@ -18,7 +20,7 @@ class NanoTrackModels:
         threads: int,
     ) -> None:
         provider_list = (
-            ["CPUExecutionProvider"] if providers is None else list(providers)
+            [params.DEFAULT_PROVIDER] if providers is None else list(providers)
         )
         options = ort.SessionOptions()
         options.intra_op_num_threads = threads

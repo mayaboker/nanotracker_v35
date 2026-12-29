@@ -5,22 +5,24 @@ from collections.abc import Sequence
 import cv2
 import numpy as np
 
+from nanotracker import _geometry
+from nanotracker import _parameters as params
 from nanotracker.scoring import BBox
 
 
 class CameraStabilizer:
     """Warp each frame into the coordinate system of the first frame."""
 
-    _ESTIMATION_SCALE = 0.5
+    _ESTIMATION_SCALE = params.ESTIMATION_SCALE
 
     def __init__(
         self,
         *,
-        max_corners: int = 150,
-        quality_level: float = 0.01,
-        min_distance: float = 7.0,
-        ransac_threshold: float = 3.0,
-        min_inliers: int = 8,
+        max_corners: int = params.MAX_CORNERS,
+        quality_level: float = params.CORNER_QUALITY,
+        min_distance: float = params.MIN_CORNER_DISTANCE,
+        ransac_threshold: float = params.RANSAC_THRESHOLD,
+        min_inliers: int = params.MIN_INLIERS,
     ) -> None:
         """Configure feature tracking and RANSAC homography estimation."""
         if max_corners < 4:
@@ -86,7 +88,7 @@ class CameraStabilizer:
         Exclude the previous target from background features. A missing or
         unreliable estimate advances the frame history with an identity step.
         """
-        self._validate_frame(frame)
+        _geometry.validate_frame(frame)
         if self._frame_shape is not None and frame.shape != self._frame_shape:
             raise ValueError("all frames must have the same shape")
         reduced = cv2.resize(
@@ -134,7 +136,10 @@ class CameraStabilizer:
             bounds.append([x + w / 2, y + h / 2])
         # A denominator crossing zero puts a projective horizon in the image.
         denominators = np.asarray(bounds) @ motion[2, :2] + motion[2, 2]
-        if denominators.min() <= 1e-6 or np.linalg.cond(motion) > 1e10:
+        if (
+            denominators.min() <= params.MIN_PROJECTIVE_DEPTH
+            or np.linalg.cond(motion) > params.MAX_HOMOGRAPHY_CONDITION
+        ):
             return np.eye(3), False
         accumulated = self._current_to_reference @ np.linalg.inv(motion)
         self._current_to_reference = accumulated / np.max(np.abs(accumulated))
@@ -227,22 +232,14 @@ class CameraStabilizer:
         if matrix is None or inliers is None or not np.isfinite(matrix).all():
             return None
         support = source[inliers.ravel().astype(bool)]
-        if len(support) < self._min_inliers or 2 * len(support) < len(source):
+        if (
+            len(support) < self._min_inliers
+            or len(support) < params.MIN_INLIER_FRACTION * len(source)
+        ):
             return None
         height, width = previous.shape
         quadrants = (support[:, 0] >= width / 2).astype(int)
         quadrants += 2 * (support[:, 1] >= height / 2)
-        if np.unique(quadrants).size < 3:
+        if np.unique(quadrants).size < params.MIN_INLIER_QUADRANTS:
             return None
         return matrix
-
-    @staticmethod
-    def _validate_frame(frame: np.ndarray) -> None:
-        if (
-            not isinstance(frame, np.ndarray)
-            or frame.dtype != np.uint8
-            or frame.ndim != 3
-            or frame.shape[2] != 3
-            or min(frame.shape[:2]) < 10
-        ):
-            raise ValueError("frame must be a uint8 BGR image at least 10x10")

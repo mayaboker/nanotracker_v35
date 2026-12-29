@@ -2,6 +2,8 @@
 
 uv-managed Python library and NanoTrack model workspace.
 
+Tracker defaults are grouped by category in [tracking parameters](src/nanotracker/_parameters.py).
+
 See [ONNX model simplification](docs/onnx-model-simplification.md) for the
 model preparation workflow and the verified project model files.
 
