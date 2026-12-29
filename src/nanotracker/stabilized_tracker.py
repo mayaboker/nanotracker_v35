@@ -79,47 +79,91 @@ class StabilizedKalmanTracker:
     ) -> scoring.TrackingResult:
         """Stabilize, predict, track, gate correction, and return a raw bbox."""
         _geometry.validate_frame(frame)
-        motion = self._require_kalman()
+        kalman_filter = self._require_kalman()
         now = perf_counter()
         elapsed = now - self._last_update_time if dt is None else float(dt)
         if not np.isfinite(elapsed) or elapsed < 0:
             raise ValueError("dt must be finite and >= 0")
         self._last_update_time = now
 
-        # 1. Move the search center into the current frame and predict motion.
-        self._prepare_search(frame, motion)
+        # 1. Stabilize the search center using the estimated camera motion,
+        #    if available, then predict the target's motion.
+        self._prepare_search(frame, kalman_filter)
 
-        # 2. Measure the candidate box and its visual confidence.
-        visual = self._tracker.update(frame, dt=elapsed)
+        # 2. Get NanoTrack's success flag, bounding box, and tracking score.
+        nanotrack_result = self._tracker.update(frame, dt=elapsed)
 
         # 3. Correct the predicted center and size, or freeze size on rejection.
-        filtered_bbox = self._update_motion(motion, visual)
+        filtered_bbox = self._update_motion(kalman_filter, nanotrack_result)
 
         # 4. Return the Kalman box with the visual success flag and score.
         return scoring.TrackingResult(
-            success=visual.success, bbox=filtered_bbox, score=visual.score
+            success=nanotrack_result.success,
+            bbox=filtered_bbox,
+            score=nanotrack_result.score,
         )
 
     def _prepare_search(
-        self, frame: np.ndarray, motion: kalman.OCSortKalmanFilter
+        self, frame: np.ndarray, kalman_filter: kalman.OCSortKalmanFilter
     ) -> None:
-        """Center the raw search on the camera-corrected previous posterior."""
+        """Set NanoTrack's search window and advance the Kalman filter in place.
+
+        NanoTrack searches the original frame around the previous target center
+        after camera compensation. The Kalman prediction then adds the target's
+        estimated motion for comparison with the visual measurement in update().
+        """
+        # 1. Estimate the previous-to-current homography from background points.
+        # Exclude the previous target box so its motion does not drive the fit.
         transform, estimated = self._stabilizer.update_frame_motion(
-            frame, motion.bbox
+            frame, kalman_filter.bbox
         )
+
+        # 2. If the estimate is reliable, map the center into current-frame
+        # pixels and update its covariance, keeping the box dimensions.
+        # Otherwise, use the previous box as the search anchor.
         anchor = (
-            motion.transform_position(transform) if estimated else motion.bbox
+            kalman_filter.transform_position(transform)
+            if estimated
+            else kalman_filter.bbox
         )
+
+        # 3. Set the search center and size before predicting target motion.
         self._tracker._set_bbox(anchor)
-        motion.predict()
+
+        # 4. Advance the filter one frame using its velocity estimate. The
+        # prediction stays in the filter for the subsequent measurement update.
+        kalman_filter.predict()
 
     def _update_motion(
-        self, motion: kalman.OCSortKalmanFilter, visual: scoring.TrackingResult
+        self,
+        kalman_filter: kalman.OCSortKalmanFilter,
+        nanotrack_result: scoring.TrackingResult,
     ) -> scoring.BBox:
-        """Gate visual measurements, then scale their noise by reliability."""
+        """Update the current-frame Kalman prediction using NanoTrack's candidate box.
+
+        Accept the candidate when tracking succeeds and template similarity
+        meets the threshold. After one or more prediction-only frames, also
+        require the candidate's width and height to be within the allowed
+        ratio of the last confirmed width and height. The low-template counter
+        tracks consecutive missing or below-threshold similarities independently
+        of tracking success and box size.
+
+        On rejection, keep the predicted center, restore the size from before
+        prediction, and clear the rate of area change. Count this as another
+        prediction-only frame so the next candidate must pass the size check.
+
+        On acceptance, correct the filter in place. The combined visual score
+        controls how much weight the candidate receives. Lower scores increase
+        measurement noise, with a score floor limiting that increase. Save the
+        corrected size for future reacquisition checks and reset the count of
+        prediction-only frames.
+
+        Return the resulting box as (left, top, width, height) in pixels of
+        the current frame.
+        """
         # 1. Count consecutive frames with missing or below-threshold template
         # similarity. A passing match resets the count.
-        similarity = visual.score.template_similarity
+        similarity = nanotrack_result.score.template_similarity
         template_ok = (
             similarity is not None and similarity >= self.template_threshold
         )
@@ -130,25 +174,25 @@ class StabilizedKalmanTracker:
         # 2. Require tracking success and a template match. After a prediction-only
         # frame, also check width and height against the last confirmed size.
         if (
-            not visual.success
+            not nanotrack_result.success
             or not template_ok
             or (
                 self.used_estimation
-                and not self._has_plausible_size(visual.bbox)
+                and not self._has_plausible_size(nanotrack_result.bbox)
             )
         ):
             # 3. On rejection, keep the predicted center and the previous size.
             self._estimation_frames += 1
-            return motion.hold(freeze_size=True)
+            return kalman_filter.hold(freeze_size=True)
 
         # 4. Fuse the accepted box with the prediction. A lower combined score
         # gives the measurement less weight. The floor caps the noise multiplier.
-        filtered = motion.correct(
-            visual.bbox,
+        filtered = kalman_filter.correct(
+            nanotrack_result.bbox,
             area_noise_multiplier=params.VISUAL_AREA_NOISE_MULTIPLIER,
             recovery_area_ratio=params.RECOVERY_AREA_RATIO,
             measurement_noise_multiplier=1
-            / max(visual.score.combined_score, params.SCORE_FLOOR),
+            / max(nanotrack_result.score.combined_score, params.SCORE_FLOOR),
         )
 
         # 5. Save the filtered size for future reacquisition checks and reset

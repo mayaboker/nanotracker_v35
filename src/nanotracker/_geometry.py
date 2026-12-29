@@ -153,7 +153,7 @@ def to_bbox(center: np.ndarray, size: np.ndarray) -> scoring.BBox:
     """Convert the tracker center and size to pixel xywh coordinates."""
     x, y = center - size / 2
     width, height = size
-    return float(x), float(y), float(width), float(height)
+    return scoring.BBox(float(x), float(y), float(width), float(height))
 
 
 def validate_frame(frame: np.ndarray) -> None:

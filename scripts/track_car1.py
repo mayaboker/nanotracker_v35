@@ -10,14 +10,14 @@ import cv2
 import numpy as np
 
 from nanotracker import _parameters as params
-from nanotracker import NanoTrackORT, TrackingResult
+from nanotracker import BBox, NanoTrackORT, TrackingResult
 
 
-def first_annotation(path: Path) -> tuple[float, float, float, float]:
+def first_annotation(path: Path) -> BBox:
     """Read the first xywh annotation from a CSV file."""
     with path.open(newline="") as handle:
         row = next(csv.DictReader(handle))
-    return tuple(float(row[key]) for key in ("x", "y", "width", "height"))
+    return BBox(*(float(row[key]) for key in BBox._fields))
 
 
 def draw_result(
@@ -28,7 +28,7 @@ def draw_result(
     output_fps: float | None,
     display_success: bool | None = None,
     mode: str | None = None,
-    tracker_bbox: tuple[float, float, float, float] | None = None,
+    tracker_bbox: BBox | None = None,
 ) -> None:
     """Draw the tracking result, source frame ID, and playback rate."""
     x, y, width, height = result.bbox

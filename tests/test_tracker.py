@@ -34,6 +34,8 @@ def test_targets_share_sessions_but_keep_independent_state() -> None:
     seed = (45.0, 40.0, 20.0, 10.0)
     child.reseed(frame, seed)
     assert child.bbox == (44.5, 39.5, 20.0, 10.0)
+    assert isinstance(original.bbox, nanotracker.BBox)
+    assert original.bbox.width == original.bbox[2]
     assert tracker.bbox == original.bbox
     assert tracker.last_score == original.score
 

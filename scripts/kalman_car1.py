@@ -25,10 +25,10 @@ def measurement_for_frame(
     if row is None:
         return None
     try:
-        bbox = tuple(float(row[key]) for key in ("x", "y", "width", "height"))
+        bbox = BBox(*(float(row[key]) for key in BBox._fields))
     except (KeyError, TypeError, ValueError):
         return None
-    if not np.isfinite(bbox).all() or bbox[2] <= 0 or bbox[3] <= 0:
+    if not np.isfinite(bbox).all() or bbox.width <= 0 or bbox.height <= 0:
         return None
     x, y, width, height = bbox
     frame_height, frame_width = frame_shape[:2]

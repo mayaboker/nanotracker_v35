@@ -1,10 +1,18 @@
 """Appearance scoring values and cosine-similarity helpers."""
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
-BBox = tuple[float, float, float, float]
+
+class BBox(NamedTuple):
+    """Pixel bounding box with a top-left origin and xywh tuple order."""
+
+    x: float
+    y: float
+    width: float
+    height: float
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,7 +9,7 @@ import time
 import cv2
 
 from nanotracker import _parameters as params
-from nanotracker import NanoTrackORT, StabilizedKalmanTracker
+from nanotracker import BBox, NanoTrackORT, StabilizedKalmanTracker
 
 try:
     from scripts.track_car1 import draw_result, first_annotation
@@ -19,7 +19,7 @@ except ModuleNotFoundError:
 
 def play(
     video_path: Path,
-    bbox: tuple[float, float, float, float],
+    bbox: BBox,
     template_mode: str,
 ) -> None:
     """Track from a first-frame xywh box at the video's reported frame rate."""
@@ -100,7 +100,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         bbox = (
-            tuple(args.bbox)
+            BBox(*args.bbox)
             if args.bbox is not None
             else first_annotation(args.annotations)
         )

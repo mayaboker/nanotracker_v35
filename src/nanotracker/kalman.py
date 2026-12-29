@@ -162,7 +162,7 @@ class OCSortKalmanFilter:
         center_x, center_y, area, aspect_ratio = self._state[:4, 0]
         width = np.sqrt(area * aspect_ratio)
         height = area / width
-        return (
+        return BBox(
             float(center_x - width / 2.0),
             float(center_y - height / 2.0),
             float(width),

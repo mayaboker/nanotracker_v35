@@ -208,18 +208,32 @@ class NanoTrackORT:
         confidence thresholds to build the public result. A malformed model
         output stops at the validation branch and returns the previous box.
         """
+        # 1. Crop the supplied frame around the current search center. The
+        # stabilized tracker sets this center before calling update().
         appearance, search_crop, now = self._prepare_frame(frame, dt)
+
+        # 2. Match the search crop against the template to score candidate
+        # locations and predict their box dimensions.
         prediction = self._inference(search_crop, appearance)
         if prediction is None:
+            # Invalid model output leaves the current box in place.
             return self._failed_result()
 
+        # 3. Rank the candidates and store the selected center and size
+        # in frame coordinates for appearance scoring and the next search.
         classification, localization = prediction
         bbox, classifier_confidence = self._bbox_selection(
             classification, localization, frame.shape
         )
+
+        # 4. If appearance scoring is enabled, compare the selected crop with
+        # the reference and template. Adaptive mode can also update the template.
         appearance_scores = self._check_appearance(
             frame, appearance, classifier_confidence, now
         )
+
+        # 5. Apply the enabled confidence thresholds and return a TrackingResult
+        # containing the success flag, selected box, and tracking score.
         return self._build_result(classifier_confidence, appearance_scores)
 
     # region Private helpers
@@ -273,8 +287,8 @@ class NanoTrackORT:
         bbox, classifier_confidence = self._geometry.select_box(
             classification, localization, frame_shape, self._center, self._size
         )
-        self._center = np.array([bbox[0] + bbox[2] / 2, bbox[1] + bbox[3] / 2])
-        self._size = np.array([bbox[2], bbox[3]])
+        self._center = np.array([bbox.x + bbox.width / 2, bbox.y + bbox.height / 2])
+        self._size = np.array([bbox.width, bbox.height])
         return bbox, classifier_confidence
 
     def _check_appearance(

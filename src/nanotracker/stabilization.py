@@ -81,7 +81,7 @@ class CameraStabilizer:
         return self._current_to_reference.copy(), estimated
 
     def update_frame_motion(
-        self, frame: np.ndarray, previous_bbox: BBox | None = None
+        self, frame: np.ndarray, previous_bbox: Sequence[float] | None = None
     ) -> tuple[np.ndarray, bool]:
         """Return previous-to-current motion in full-resolution pixels.
 
@@ -171,7 +171,7 @@ class CameraStabilizer:
         transformed = cv2.perspectiveTransform(corners, matrix)[0]
         left, top = transformed.min(axis=0)
         right, bottom = transformed.max(axis=0)
-        return float(left), float(top), float(right - left), float(bottom - top)
+        return BBox(float(left), float(top), float(right - left), float(bottom - top))
 
     def _background_corners(
         self, previous: np.ndarray, mask: np.ndarray
