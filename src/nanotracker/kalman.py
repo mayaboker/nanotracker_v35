@@ -106,6 +106,7 @@ class OCSortKalmanFilter:
         max_size_ratio: float = 1.25,
         reset_size: bool = False,
         measurement_noise_multiplier: float = 1.0,
+        hold_size: tuple[float, float] | None = None,
     ) -> BBox:
         """Apply one valid ``xywh`` measurement and return the filtered box."""
         measurement = self._bbox_to_measurement(measurement_bbox)
@@ -126,22 +127,31 @@ class OCSortKalmanFilter:
             measurement[index, 0] = np.clip(
                 measured, current / max_size_ratio, current * max_size_ratio
             )
-        innovation = measurement - self._measurement_matrix @ self._state
+        observation = self._measurement_matrix
+        if hold_size is not None:
+            held_shape = self._bbox_to_measurement((0, 0, *hold_size))[2:4]
+            observation = observation[:2]
+            measurement = measurement[:2]
+            noise = noise[:2, :2]
+        innovation = measurement - observation @ self._state
         system_covariance = (
-            self._measurement_matrix
+            observation
             @ self._covariance
-            @ self._measurement_matrix.T
+            @ observation.T
             + noise
         )
         gain = np.linalg.solve(
             system_covariance,
-            self._measurement_matrix @ self._covariance,
+            observation @ self._covariance,
         ).T
         self._state += gain @ innovation
         identity = np.eye(self._STATE_SIZE, dtype=np.float64)
-        residual = identity - gain @ self._measurement_matrix
+        residual = identity - gain @ observation
         self._covariance = residual @ self._covariance
-        if reset_size:
+        if hold_size is not None:
+            self._state[2:4] = held_shape
+            self._state[6, 0] = 0.0
+        elif reset_size:
             self._state[2:4] = observed_size
             self._state[6, 0] = 0.0
         self._keep_shape_positive()

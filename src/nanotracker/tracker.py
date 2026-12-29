@@ -198,23 +198,32 @@ class NanoTrackORT:
         self._last_template_time = now
 
     def update(
-        self, frame: np.ndarray, *, dt: float | None = None
+        self,
+        frame: np.ndarray,
+        *,
+        dt: float | None = None,
+        search_extent: np.ndarray | None = None,
     ) -> scoring.TrackingResult:
         """Run the documented per-frame tracking flow.
+
+        search_extent optionally supplies the width and height required around
+        the search center in source pixels for this frame.
 
         The loop prepares a search crop, runs the ONNX models, selects a
         candidate box, optionally checks and adapts appearance, then applies
         confidence thresholds to build the public result. A malformed model
         output stops at the validation branch and returns the previous box.
         """
-        appearance, search_crop, now = self._prepare_frame(frame, dt)
+        appearance, search_crop, now, source_side = self._prepare_frame(
+            frame, dt, search_extent
+        )
         prediction = self._inference(search_crop, appearance)
         if prediction is None:
             return self._failed_result()
 
         classification, localization = prediction
         bbox, classifier_confidence = self._bbox_selection(
-            classification, localization, frame.shape
+            classification, localization, frame.shape, source_side
         )
         appearance_scores = self._check_appearance(
             frame, appearance, classifier_confidence, now
@@ -224,8 +233,11 @@ class NanoTrackORT:
     # region Private helpers
 
     def _prepare_frame(
-        self, frame: np.ndarray, dt: float | None
-    ) -> tuple[_appearance.AppearanceTemplates, np.ndarray, float]:
+        self,
+        frame: np.ndarray,
+        dt: float | None,
+        search_extent: np.ndarray | None,
+    ) -> tuple[_appearance.AppearanceTemplates, np.ndarray, float, int | None]:
         """Validate timing and crop the search area around the last box."""
         appearance = self._require_initialized()
         _geometry.validate_frame(frame)
@@ -236,10 +248,18 @@ class NanoTrackORT:
         self._last_update_time = now
 
         # Prepare is the first flow-chart branch: search near the previous box.
-        search_crop, _ = self._geometry.crop(
-            frame, self._center, self._size, self._channel_average, search=True
+        source_side = self._geometry.expanded_search_side(
+            self._size, search_extent, max(frame.shape[:2])
         )
-        return appearance, search_crop, now
+        search_crop, _ = self._geometry.crop(
+            frame,
+            self._center,
+            self._size,
+            self._channel_average,
+            search=True,
+            source_side=source_side,
+        )
+        return appearance, search_crop, now, source_side
 
     def _inference(
         self,
@@ -266,11 +286,17 @@ class NanoTrackORT:
         classification: np.ndarray,
         localization: np.ndarray,
         frame_shape: tuple[int, ...],
+        source_side: int | None,
     ) -> tuple[scoring.BBox, float]:
         """Rank valid candidates and save the selected box for the next frame."""
         # Select applies penalties/windowing, then advances the search state.
         bbox, classifier_confidence = self._geometry.select_box(
-            classification, localization, frame_shape, self._center, self._size
+            classification,
+            localization,
+            frame_shape,
+            self._center,
+            self._size,
+            source_side,
         )
         self._center = np.array([bbox[0] + bbox[2] / 2, bbox[1] + bbox[3] / 2])
         self._size = np.array([bbox[2], bbox[3]])
