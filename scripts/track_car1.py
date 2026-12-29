@@ -13,6 +13,35 @@ from nanotracker import _parameters as params
 from nanotracker import BBox, NanoTrackORT, TemplateUpdateMode, TrackingResult
 
 
+_GREEN = (0, 255, 0)
+_RED = (0, 0, 255)
+_BLUE = (255, 0, 0)
+_PLAIN_LEGEND = ((_GREEN, "Accepted visual result"), (_RED, "Rejected visual result"))
+_KALMAN_LEGEND = (
+    (_GREEN, "Kalman box: corrected"),
+    (_RED, "Kalman box: prediction only"),
+    (_BLUE, "Outer outline of the same Kalman box"),
+)
+
+
+def draw_bbox_legend(frame: np.ndarray, *, stabilized: bool) -> None:
+    """Draw a lower-left key with the box colors used by this playback."""
+    entries = _KALMAN_LEGEND if stabilized else _PLAIN_LEGEND
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.55
+    row_height = 24
+    left = 12
+    bottom = frame.shape[0] - 12
+    top = bottom - row_height * len(entries) - 8
+    width = max(cv2.getTextSize(label, font, scale, 1)[0][0] for _, label in entries)
+    text_x = left + 36
+    cv2.rectangle(frame, (left, top), (text_x + width + 8, bottom), (24, 24, 24), -1)
+    for index, (color, label) in enumerate(entries):
+        y = top + index * row_height + 21
+        cv2.rectangle(frame, (left + 8, y - 12), (left + 24, y), color, 2)
+        cv2.putText(frame, label, (text_x, y), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
+
+
 def first_annotation(path: Path) -> BBox:
     """Read the first xywh annotation from a CSV file."""
     with path.open(newline="") as handle:
@@ -33,14 +62,14 @@ def draw_result(
     """Draw the tracking result, source frame ID, and playback rate."""
     x, y, width, height = result.bbox
     visible_success = result.success if display_success is None else display_success
-    color = (0, 255, 0) if visible_success else (0, 0, 255)
+    color = _GREEN if visible_success else _RED
     if tracker_bbox is not None:
         tracker_x, tracker_y, tracker_width, tracker_height = tracker_bbox
         cv2.rectangle(
             frame,
             (round(tracker_x), round(tracker_y)),
             (round(tracker_x + tracker_width), round(tracker_y + tracker_height)),
-            (255, 0, 0),
+            _BLUE,
             3,
         )
     cv2.rectangle(
@@ -74,6 +103,8 @@ def draw_result(
             2,
             cv2.LINE_AA,
         )
+
+    draw_bbox_legend(frame, stabilized=tracker_bbox is not None)
 
 
 def play(rate: str, template_mode: TemplateUpdateMode) -> None:

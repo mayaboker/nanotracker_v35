@@ -12,9 +12,9 @@ from nanotracker import _parameters as params
 from nanotracker import BBox, NanoTrackORT, TemplateUpdateMode, StabilizedKalmanTracker
 
 try:
-    from scripts.track_car1 import draw_result, first_annotation
+    from scripts.track_car1 import draw_bbox_legend, draw_result, first_annotation
 except ModuleNotFoundError:
-    from track_car1 import draw_result, first_annotation
+    from track_car1 import draw_bbox_legend, draw_result, first_annotation
 
 
 def play(
@@ -60,6 +60,8 @@ def play(
                     mode=("estimation" if tracker.used_estimation else "corrected"),
                     tracker_bbox=result.bbox,
                 )
+            else:
+                draw_bbox_legend(frame, stabilized=True)
             cv2.imshow(window_name, frame)
             now = time.perf_counter()
             next_frame_at = max(next_frame_at + frame_interval, now)
