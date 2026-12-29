@@ -2,19 +2,92 @@
 
 import argparse
 from collections import deque
+import csv
 import math
 from pathlib import Path
 import time
 
 import cv2
+import numpy as np
 
 from nanotracker import _parameters as params
-from nanotracker import BBox, NanoTrackORT, TemplateUpdateMode, StabilizedKalmanTracker
+from nanotracker import BBox, NanoTrackORT, StabilizedKalmanTracker, TemplateUpdateMode, TrackingResult
 
-try:
-    from scripts.track_car1 import draw_bbox_legend, draw_result, first_annotation
-except ModuleNotFoundError:
-    from track_car1 import draw_bbox_legend, draw_result, first_annotation
+_GREEN = (0, 255, 0)
+_RED = (0, 0, 255)
+_BLUE = (255, 0, 0)
+_KALMAN_LEGEND = (
+    (_GREEN, "Kalman box: corrected"),
+    (_RED, "Kalman box: prediction only"),
+    (_BLUE, "Outer outline of the same Kalman box"),
+)
+
+
+def draw_bbox_legend(frame: np.ndarray) -> None:
+    """Draw a lower-left key with the box colors used by this playback."""
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.55
+    row_height = 24
+    left = 12
+    bottom = frame.shape[0] - 12
+    top = bottom - row_height * len(_KALMAN_LEGEND) - 8
+    width = max(cv2.getTextSize(label, font, scale, 1)[0][0] for _, label in _KALMAN_LEGEND)
+    text_x = left + 36
+    cv2.rectangle(frame, (left, top), (text_x + width + 8, bottom), (24, 24, 24), -1)
+    for index, (color, label) in enumerate(_KALMAN_LEGEND):
+        y = top + index * row_height + 21
+        cv2.rectangle(frame, (left + 8, y - 12), (left + 24, y), color, 2)
+        cv2.putText(frame, label, (text_x, y), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def first_annotation(path: Path) -> BBox:
+    """Read the first xywh annotation from a CSV file."""
+    with path.open(newline="") as handle:
+        row = next(csv.DictReader(handle))
+    return BBox(*(float(row[key]) for key in BBox._fields))
+
+
+def draw_result(
+    frame: np.ndarray,
+    result: TrackingResult,
+    *,
+    frame_id: int,
+    output_fps: float | None,
+    used_estimation: bool,
+) -> None:
+    """Draw the filtered box, scores, and correction status on the frame."""
+    x, y, width, height = result.bbox
+    color = _RED if used_estimation else _GREEN
+    mode = "estimation" if used_estimation else "corrected"
+    top_left = (round(x), round(y))
+    bottom_right = (round(x + width), round(y + height))
+    cv2.rectangle(frame, top_left, bottom_right, _BLUE, 3)
+    cv2.rectangle(frame, top_left, bottom_right, color, 2)
+    score = result.score
+    fps_text = "--" if output_fps is None else f"{output_fps:.1f}"
+    lines = [
+        f"Frame ID: {frame_id}  |  Output FPS: {fps_text}",
+        f"success={result.success}",
+        f"classifier={score.classifier_confidence:.3f}",
+        f"reference={score.reference_similarity or 0.0:.3f}",
+        f"template={score.template_similarity or 0.0:.3f}",
+        f"combined={score.combined_score:.3f}",
+        f"template_updated={score.template_updated}",
+        f"mode={mode}",
+    ]
+    for index, line in enumerate(lines):
+        cv2.putText(
+            frame,
+            line,
+            (20, 35 + index * 28),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            color,
+            2,
+            cv2.LINE_AA,
+        )
+
+    draw_bbox_legend(frame)
 
 
 def play(
@@ -56,12 +129,10 @@ def play(
                     result,
                     frame_id=frame_id,
                     output_fps=output_fps,
-                    display_success=not tracker.used_estimation,
-                    mode=("estimation" if tracker.used_estimation else "corrected"),
-                    tracker_bbox=result.bbox,
+                    used_estimation=tracker.used_estimation,
                 )
             else:
-                draw_bbox_legend(frame, stabilized=True)
+                draw_bbox_legend(frame)
             cv2.imshow(window_name, frame)
             now = time.perf_counter()
             next_frame_at = max(next_frame_at + frame_interval, now)

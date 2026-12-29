@@ -1,6 +1,6 @@
 # From a video frame to a tracked bounding box
 
-**The stored box tells NanoTrack where to look. The target template tells it what to look for.** On the first frame, the playback loop calls `init(frame, bbox)` with a known target box. NanoTrack saves the target's center, size, and template features. For each subsequent frame, the loop calls `update(frame)` and gets a `TrackingResult`. Its `bbox` is `(x, y, width, height)`, with the top-left corner and dimensions in pixels of the current video frame. [Plain playback loop](../scripts/track_car1.py) · [Stabilized playback loop](../scripts/track_car1_stabilized_kalman.py)
+**The stored box tells NanoTrack where to look. The target template tells it what to look for.** On the first frame, the playback loop calls `init(frame, bbox)` with a known target box. NanoTrack saves the target's center, size, and template features. For each subsequent frame, the loop calls `update(frame)` and gets a `TrackingResult`. Its `bbox` is `(x, y, width, height)`, with the top-left corner and dimensions in pixels of the current video frame. [Stabilized playback loop](../scripts/play_stabilized_tracker.py)
 
 ## Block diagram
 

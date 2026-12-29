@@ -9,7 +9,7 @@ the target looked like at initialization.
 For each subsequent frame, the video loop calls `update(frame)` once. The
 update uses the previous box to decide where to look, estimates a new box,
 and reports how much confidence to place in it.
-See [the car1 playback loop](../scripts/track_car1.py) and
+See [the stabilized playback loop](../scripts/play_stabilized_tracker.py) and
 [`NanoTrackORT.update()`](../src/nanotracker/_tracker.py).
 
 ## The per-frame flow

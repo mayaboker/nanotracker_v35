@@ -1,6 +1,7 @@
 """Tests for the OC-SORT-style single-box Kalman estimator."""
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -9,14 +10,11 @@ import pytest
 from nanotracker import CameraStabilizer, OCSortKalmanFilter
 
 
-_SCRIPT_PATH = Path(__file__).parents[1] / "scripts" / "kalman_car1.py"
-_SPEC = importlib.util.spec_from_file_location("kalman_car1", _SCRIPT_PATH)
+_SCRIPT_PATH = Path(__file__).parents[1] / "scripts" / "play_stabilized_tracker.py"
+_SPEC = importlib.util.spec_from_file_location("play_stabilized_tracker", _SCRIPT_PATH)
 assert _SPEC is not None and _SPEC.loader is not None
 _SCRIPT = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_SCRIPT)
-bbox_iou = _SCRIPT.bbox_iou
-bbox_corners_for_display = _SCRIPT.bbox_corners_for_display
-measurement_for_frame = _SCRIPT.measurement_for_frame
 
 
 def test_kalman_uses_seven_state_values() -> None:
@@ -61,35 +59,6 @@ def test_kalman_rejects_nonpositive_boxes(bbox: tuple[float, ...]) -> None:
         OCSortKalmanFilter(bbox)
 
 
-def test_missing_or_outside_measurement_is_skipped() -> None:
-    """Missing and fully outside annotations do not become measurements."""
-    shape = (100, 120, 3)
-    assert measurement_for_frame(None, shape) is None
-    assert measurement_for_frame(
-        {"x": "130", "y": "20", "width": "10", "height": "10"}, shape
-    ) is None
-    assert measurement_for_frame(
-        {"x": "-5", "y": "20", "width": "10", "height": "10"}, shape
-    ) == (-5.0, 20.0, 10.0, 10.0)
-
-
-def test_bbox_iou() -> None:
-    """IoU handles identical, disjoint, and partially overlapping boxes."""
-    assert bbox_iou((0.0, 0.0, 10.0, 10.0), (0.0, 0.0, 10.0, 10.0)) == 1.0
-    assert bbox_iou((0.0, 0.0, 10.0, 10.0), (20.0, 20.0, 10.0, 10.0)) == 0.0
-    assert bbox_iou((0.0, 0.0, 10.0, 10.0), (5.0, 0.0, 10.0, 10.0)) == pytest.approx(1 / 3)
-
-
-def test_outside_bbox_is_clamped_to_the_display_edge() -> None:
-    """An off-screen estimate remains visible as an edge trace."""
-    corners, clipped = bbox_corners_for_display(
-        (-30.0, 20.0, 10.0, 20.0), (100, 120, 3)
-    )
-
-    assert corners == (0, 20, 0, 40)
-    assert clipped is True
-
-
 def test_stabilizer_initializes_in_reference_coordinates() -> None:
     """The first frame uses identity camera compensation."""
     frame = np.zeros((100, 120, 3), dtype=np.uint8)
@@ -110,8 +79,11 @@ def test_kalman_demo_advances_past_initial_frame(monkeypatch) -> None:
     frame_ids: list[int] = []
     wait_calls = 0
 
-    def draw(_frame, _bbox, *, frame_id, **_kwargs):
+    draw_result = _SCRIPT.draw_result
+
+    def draw(frame, result, *, frame_id, **kwargs):
         frame_ids.append(frame_id)
+        draw_result(frame, result, frame_id=frame_id, **kwargs)
 
     def wait_key(_delay: int) -> int:
         nonlocal wait_calls
@@ -123,9 +95,14 @@ def test_kalman_demo_advances_past_initial_frame(monkeypatch) -> None:
     monkeypatch.setattr(_SCRIPT.cv2, "waitKey", wait_key)
     monkeypatch.setattr(_SCRIPT.cv2, "destroyAllWindows", lambda: None)
 
-    _SCRIPT.play("30")
+    data = _SCRIPT_PATH.parents[1] / "data"
+    monkeypatch.setattr(sys, "argv", [
+        str(_SCRIPT_PATH), "--video", str(data / "car1_30hz.mp4"),
+        "--annotations", str(data / "car1_30hz_annotations.csv"),
+    ])
+    _SCRIPT.main()
 
-    assert frame_ids == [1, 2, 3]
+    assert frame_ids == [2, 3]
 
 
 def test_freezing_size_keeps_center_motion_and_stops_area_growth() -> None:
